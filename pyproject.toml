@@ -5,7 +5,7 @@ description = "Windrow — bridges BACnet and Modbus devices to MQTT, no Fantom 
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.10"
 dependencies = [
-    "bacpypes3>=0.0.6",
+    "bacpypes3==0.2.2",  # pinned: 0.2.x renamed elements Windrow uses; bump only with the live tests
     "paho-mqtt>=2.1.0",
     "pymodbus>=3.14.0",
     "pyhaystack>=3.0.0",

@@ -35,7 +35,7 @@ def test_create_connection_polls_and_delete_stops_it(tmp_path):
 
         sub = mqtt_test_util.subscriber_client()
         received = {}
-        sub.on_message = lambda c, u, msg: received.update({msg.topic: json.loads(msg.payload)})
+        sub.on_message = lambda c, u, msg: msg.payload and received.update({msg.topic: json.loads(msg.payload)})  # an empty payload clears a retained topic
         sub.connect("localhost", 1883)
         sub.subscribe(f"{topic_prefix}/#")
 
@@ -107,7 +107,7 @@ def test_start_restores_persisted_connections_and_resumes_polling(tmp_path):
 
         sub = mqtt_test_util.subscriber_client()
         received = {}
-        sub.on_message = lambda c, u, msg: received.update({msg.topic: json.loads(msg.payload)})
+        sub.on_message = lambda c, u, msg: msg.payload and received.update({msg.topic: json.loads(msg.payload)})  # an empty payload clears a retained topic
         sub.connect("localhost", 1883)
         sub.subscribe(f"{topic_prefix}/#")
 
@@ -147,7 +147,8 @@ def test_per_point_poll_interval_yields_different_real_cadences(tmp_path):
 
         sub = mqtt_test_util.subscriber_client()
         counts = {"fast": 0, "slow": 0}
-        sub.on_message = lambda c, u, msg: counts.__setitem__(msg.topic.rsplit("/", 1)[-1], counts[msg.topic.rsplit("/", 1)[-1]] + 1)
+        tail = lambda topic: topic.rsplit("/", 1)[-1]
+        sub.on_message = lambda c, u, msg: tail(msg.topic) in counts and counts.__setitem__(tail(msg.topic), counts[tail(msg.topic)] + 1)
         sub.connect("localhost", 1883)
         sub.subscribe(f"{topic_prefix}/#")
 

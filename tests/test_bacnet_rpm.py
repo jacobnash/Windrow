@@ -17,6 +17,7 @@ from bacpypes3.apdu import (
 from bacpypes3.basetypes import (
     ErrorType,
     PropertyIdentifier,
+    PropertyValue,
     ReadAccessResult,
     ReadAccessResultElement,
     ReadAccessResultElementChoice,
@@ -86,7 +87,7 @@ def _rpm(app, objids, timeout=None):
 def test_rpm_returns_each_value_under_the_callers_identifier():
     app = RpmApp(lambda req: _ack({"analog-value,1": 70.5, "analog-value,2": 55.0}))
     assert _rpm(app, ["analog-value,1", "analog-value,2"]) == {"analog-value,1": 70.5, "analog-value,2": 55.0}
-    assert len(app.requests) == 1 and len(app.requests[0].listOfReadAccessSpecs) == 2
+    assert len(app.requests) == 1 and len(app.requests[0].listOfReadAccessSpecifications) == 2
 
 
 def test_rpm_per_object_error_is_that_objects_result_only():
@@ -369,7 +370,7 @@ class CovApp:
     async def notify(self, value: float):
         """What bacpypes3's do_UnconfirmedCOVNotificationRequest does."""
         for sub in list(self._cov_contexts.values()):
-            await sub.put(types.SimpleNamespace(propertyIdentifier=PropertyIdentifier("present-value"), value=Any(Real(value))))
+            await sub.put(PropertyValue(propertyIdentifier=PropertyIdentifier("present-value"), propertyValue=Any(Real(value))))
         await asyncio.sleep(0)  # the value goes out once the whole notification is in
 
 

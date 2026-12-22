@@ -209,7 +209,7 @@ async def read_present_values(
         specs.append(ReadAccessSpecification(objectIdentifier=parsed, listOfPropertyReferences=refs))
 
     response = await request(
-        app, ReadPropertyMultipleRequest(listOfReadAccessSpecs=SequenceOf(ReadAccessSpecification)(specs), destination=address),
+        app, ReadPropertyMultipleRequest(listOfReadAccessSpecifications=SequenceOf(ReadAccessSpecification)(specs), destination=address),
         timeout,
     )
 

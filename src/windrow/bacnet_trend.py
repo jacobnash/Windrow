@@ -92,11 +92,11 @@ def datum_value(log_datum, object_type: str) -> Any:
     publish (normalize_value's): Real -> float, a binary point's enum ->
     active/inactive, other enums/unsigned/signed -> int. Status, time-change
     and failure records carry no reading: None."""
-    for choice in ("realValue", "unsignedValue", "signedValue"):
+    for choice in ("realValue", "unsignedValue", "integerValue"):
         value = getattr(log_datum, choice, None)
         if value is not None:
             return float(value) if choice == "realValue" else int(value)
-    value = getattr(log_datum, "enumValue", None)
+    value = getattr(log_datum, "enumeratedValue", None)
     if value is not None:
         if object_type.startswith("binary"):
             return "active" if int(value) else "inactive"

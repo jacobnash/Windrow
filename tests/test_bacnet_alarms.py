@@ -34,7 +34,7 @@ from windrow import connection_manager as cm
 def _notification(objid="analog-value,1", to_state="high-limit", source="10.0.0.5"):
     apdu = ConfirmedEventNotificationRequest(
         processIdentifier=bacnet_alarms.ALARM_PROCESS_ID, initiatingDeviceIdentifier=ObjectIdentifier("device,5"),
-        eventObjectIdentifier=ObjectIdentifier(objid), timeStamp=TimeStamp(sequenceNumber=12), notificationClass=1,
+        eventObjectIdentifier=ObjectIdentifier(objid), timestamp=TimeStamp(sequenceNumber=12), notificationClass=1,
         priority=3, eventType="out-of-range", messageText="zone too hot", notifyType="alarm", ackRequired=True,
         fromState="normal", toState=to_state,
     )
@@ -181,7 +181,7 @@ def test_get_event_information_pages(monkeypatch):
 def _summary(objid):
     return GetEventInformationEventSummary(
         objectIdentifier=ObjectIdentifier(objid), eventState="high-limit", acknowledgedTransitions=[0, 1, 1],
-        eventTimeStamps=[TimeStamp(sequenceNumber=1)] * 3, notifyType="alarm", eventEnable=[1, 1, 1],
+        eventTimestamps=[TimeStamp(sequenceNumber=1)] * 3, notifyType="alarm", eventEnable=[1, 1, 1],
         eventPriorities=[3, 3, 3],
     )
 

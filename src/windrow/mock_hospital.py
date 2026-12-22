@@ -227,6 +227,8 @@ def generate_site(seed: int = SEED) -> tuple[list[dict], list[dict]]:
                     "object_identifier": _object_identifier_str(object_type, instance),
                     "label": topic_label,
                     "description": description,
+                    "dis": label,  # the object name, spaces and all
+                    "units": units,  # so the point arrives with its Haystack unit
                 })
             equipment.append({"topic_prefix": topic_prefix, "points": conn_points})
 

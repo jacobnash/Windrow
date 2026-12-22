@@ -31,9 +31,9 @@ def test_calendar_entries():
     assert bs.calendar_entry(CalendarEntry(dateRange=DateRange(startDate=Date((126, 12, 24, 255)),
                                                                endDate=Date((127, 1, 2, 255))))) == {
         "date_range": ["2026-12-24", "2027-01-02"]}
-    assert bs.calendar_entry(CalendarEntry(weekNDay=bytes([11, 4, 4]))) == {
+    assert bs.calendar_entry(CalendarEntry(weeknday=bytes([11, 4, 4]))) == {
         "week_n_day": {"month": 11, "week": 4, "weekday": "thursday"}}
-    assert bs.calendar_entry(CalendarEntry(weekNDay=bytes([255, 255, 1]))) == {
+    assert bs.calendar_entry(CalendarEntry(weeknday=bytes([255, 255, 1]))) == {
         "week_n_day": {"month": None, "week": None, "weekday": "monday"}}
 
 

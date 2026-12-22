@@ -105,7 +105,7 @@ def calendar_entry(period, where: str):
             raise ScheduleWriteError(f"{where}: date_range is [start, end]")
         return CalendarEntry(dateRange=DateRange(startDate=parse_date(value[0], where), endDate=parse_date(value[1], where)))
     if kind == "week_n_day":
-        return CalendarEntry(weekNDay=_week_n_day(value, where))
+        return CalendarEntry(weeknday=_week_n_day(value, where))
     raise ScheduleWriteError(f"{where}: unknown period {kind!r}")
 
 

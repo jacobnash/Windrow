@@ -76,8 +76,8 @@ def _timestamp_text(ts) -> str | None:
     or a sequence number (devices without a clock)."""
     if ts is None:
         return None
-    if ts.dateTime is not None:
-        return f"{ts.dateTime.date} {ts.dateTime.time}"
+    if ts.datetime is not None:
+        return f"{ts.datetime.date} {ts.datetime.time}"
     if ts.time is not None:
         return str(ts.time)
     if ts.sequenceNumber is not None:
@@ -100,7 +100,7 @@ def notification_to_dict(apdu, received_at: float | None = None) -> dict:
         "ack_required": bool(apdu.ackRequired) if apdu.ackRequired is not None else None,
         "message": _text(apdu.messageText),
         "notification_class": int(apdu.notificationClass) if apdu.notificationClass is not None else None,
-        "device_timestamp": _timestamp_text(apdu.timeStamp),
+        "device_timestamp": _timestamp_text(apdu.timestamp),
         "ts": received_at if received_at is not None else time.time(),
     }
 
@@ -221,7 +221,7 @@ async def get_event_information(app, address: str, timeout: float | None = None,
                 "event_state": _text(summary.eventState),
                 "acked": {"to_offnormal": bool(acked[0]), "to_fault": bool(acked[1]), "to_normal": bool(acked[2])},
                 "notify_type": _text(summary.notifyType),
-                "timestamps": [_timestamp_text(t) for t in summary.eventTimeStamps],
+                "timestamps": [_timestamp_text(t) for t in summary.eventTimestamps],
             })
             last = summary.objectIdentifier
         if not answer.moreEvents:

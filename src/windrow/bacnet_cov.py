@@ -114,7 +114,7 @@ class Subscription:
         if prop not in ("present-value", "status-flags"):
             return
         try:
-            value = cast_value(self._vendor_info, self._objid, property_value.propertyIdentifier, property_value.value)
+            value = cast_value(self._vendor_info, self._objid, property_value.propertyIdentifier, property_value.propertyValue)
         except Exception as exc:  # noqa: BLE001 - a bad notification mustn't break bacpypes3's receive path
             print(f"COV notification from {self.address} for {self.objid} didn't decode {prop}: {exc!r}")
             return

@@ -38,9 +38,9 @@ def test_a_wildcard_timestamp_cant_be_placed():
 
 @pytest.mark.parametrize("datum, object_type, expected", [
     (LogRecordLogDatum(realValue=71.5), "analog-input", 71.5),
-    (LogRecordLogDatum(enumValue=1), "binary-value", "active"),
-    (LogRecordLogDatum(enumValue=0), "binary-input", "inactive"),
-    (LogRecordLogDatum(enumValue=3), "multi-state-value", 3),
+    (LogRecordLogDatum(enumeratedValue=1), "binary-value", "active"),
+    (LogRecordLogDatum(enumeratedValue=0), "binary-input", "inactive"),
+    (LogRecordLogDatum(enumeratedValue=3), "multi-state-value", 3),
     (LogRecordLogDatum(unsignedValue=12), "analog-value", 12),
     (LogRecordLogDatum(booleanValue=True), "binary-value", True),
     (LogRecordLogDatum(timeChange=60.0), "analog-input", None),  # a clock change, not a reading

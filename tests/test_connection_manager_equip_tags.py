@@ -42,7 +42,7 @@ def test_tag_points_publishes_one_tags_message_per_point(tmp_path):
     payload = dict(client.published)["fbf/ahu-3/zone-temp/tags"]
     tags = json.loads(json.loads(payload)["value"])
     # bacnetObjectType: raw evidence from the identifier itself (Windrow#19)
-    assert tags == {"zone": True, "air": True, "temp": True, "sensor": True, "bacnetObjectType": "analog-value"}
+    assert tags == {"zone": True, "air": True, "temp": True, "sensor": True, "bacnetObjectType": "analog-value", "dis": "zone-temp"}
 
 
 def test_tag_points_publishes_empty_dict_for_no_match(tmp_path):
@@ -51,7 +51,7 @@ def test_tag_points_publishes_empty_dict_for_no_match(tmp_path):
 
     payload = dict(client.published)["fbf/ahu-3/NetworkPort-1/tags"]
     tags = json.loads(json.loads(payload)["value"])
-    assert tags == {"bacnetObjectType": "network-port"}  # no tagger match: only the raw type
+    assert tags == {"bacnetObjectType": "network-port", "dis": "NetworkPort-1"}  # no tagger match: the raw type and its name
 
 
 def test_publish_equip_membership_lists_every_point_label(tmp_path):
@@ -92,3 +92,41 @@ def test_an_explicit_unit_overrides_the_learned_units(tmp_path):
     tags = {t: json.loads(json.loads(p)["value"]) for t, p in client.published}
     assert tags["fbf/p/zone-temp/tags"]["unit"] == "°C"
     assert tags["fbf/p/zone-humidity/tags"]["unit"] == "%RH"
+
+
+def test_every_point_carries_a_display_name(tmp_path):
+    """Baler shows a point by its `dis`; without one it shows the topic's
+    tail. A label is often a slug of the object name, so the caller can
+    give the name to show."""
+    manager, client = _manager(tmp_path)
+    manager._tag_points("fbf/p", [
+        {"object_identifier": "analog-value,1", "label": "Zone_Air_Temp", "dis": "Zone Air Temp"},
+        {"object_identifier": "analog-value,2", "label": "DA-T"},
+    ])
+    tags = {t: json.loads(json.loads(p)["value"]) for t, p in client.published}
+    assert tags["fbf/p/Zone_Air_Temp/tags"]["dis"] == "Zone Air Temp"
+    assert tags["fbf/p/DA-T/tags"]["dis"] == "DA-T"
+
+
+def test_a_stored_point_keeps_its_explicit_unit_and_name():
+    """validate_points used to drop `unit`, so Baler#82's override only
+    lasted until the connection was saved."""
+    from windrow.connection_manager import validate_points
+
+    [point] = validate_points([{"object_identifier": "analog-value,1", "label": "t", "unit": "°C", "dis": "Lab temp"}])
+    assert point["unit"] == "°C" and point["dis"] == "Lab temp"
+
+
+def test_the_mock_hospital_provisions_points_with_units_and_names():
+    from windrow.mock_hospital import generate_site
+
+    spec, equipment = generate_site()
+    by_instance = {(o["object_type"], o["instance"]): o for o in spec}
+    points = [p for e in equipment for p in e["points"]]
+    assert all(p["dis"] for p in points)
+    with_units = [p for p in points if p.get("units")]
+    assert len(with_units) == sum(1 for o in spec if o.get("units"))
+    p = with_units[0]
+    kind, inst = p["object_identifier"].split(",")
+    obj = by_instance[("binaryValue" if kind == "binary-value" else "analogValue", int(inst))]
+    assert p["units"] == obj["units"] and p["dis"] == obj["object_name"]

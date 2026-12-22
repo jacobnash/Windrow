@@ -23,7 +23,7 @@ def test_create_connection_polls_and_delete_stops_it(tmp_path, mock_modbus_devic
 
         sub = mqtt_test_util.subscriber_client()
         received = {}
-        sub.on_message = lambda c, u, msg: received.update({msg.topic: json.loads(msg.payload)})
+        sub.on_message = lambda c, u, msg: msg.payload and received.update({msg.topic: json.loads(msg.payload)})  # an empty payload clears a retained topic
         sub.connect("localhost", 1883)
         sub.subscribe(f"{topic_prefix}/#")
 
@@ -94,7 +94,7 @@ def test_start_restores_persisted_connections_and_resumes_polling(tmp_path, mock
 
         sub = mqtt_test_util.subscriber_client()
         received = {}
-        sub.on_message = lambda c, u, msg: received.update({msg.topic: json.loads(msg.payload)})
+        sub.on_message = lambda c, u, msg: msg.payload and received.update({msg.topic: json.loads(msg.payload)})  # an empty payload clears a retained topic
         sub.connect("localhost", 1883)
         sub.subscribe(f"{topic_prefix}/#")
 

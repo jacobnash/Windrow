@@ -13,6 +13,7 @@ from bacpypes3.apdu import ReadPropertyMultipleACK
 from bacpypes3.basetypes import (
     ErrorType,
     PropertyIdentifier,
+    PropertyValue,
     ReadAccessResult,
     ReadAccessResultElement,
     ReadAccessResultElementChoice,
@@ -108,7 +109,7 @@ def test_status_objects_ask_three_properties_and_answer_with_a_sample():
         "analog-input,2": Sample(71.5, None),
         "analog-value,3": 55.0,  # not asked for status: a bare value, as before
     }
-    specs = app.requests[0].listOfReadAccessSpecs
+    specs = app.requests[0].listOfReadAccessSpecifications
     assert [len(s.listOfPropertyReferences) for s in specs] == [3, 3, 1]
     assert len(app.requests) == 1
 
@@ -271,7 +272,8 @@ def _notify(subscription, *props):
     async def run():
         await subscription._resolve()
         for prop, value in props:
-            await subscription.put(types.SimpleNamespace(propertyIdentifier=PropertyIdentifier(prop), value=Any(value)))
+            # the real class, so a renamed element fails here and not only on a live device
+            await subscription.put(PropertyValue(propertyIdentifier=PropertyIdentifier(prop), propertyValue=Any(value)))
         await asyncio.sleep(0)
 
     asyncio.run(run())

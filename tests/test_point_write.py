@@ -291,3 +291,24 @@ def test_http_turns_a_raw_device_error_into_a_502(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         loop.call_soon_threadsafe(loop.stop)
+
+
+def test_a_poll_that_disagrees_with_the_read_back_is_published_at_once(tmp_path):
+    """The read-back is what Baler holds after a write. If the next poll reads something else,
+    that is news and is published, even when it equals what the poll published before the write
+    (the read-back used to bypass the poll's change detection, so Baler kept the read-back)."""
+    m = _manager(tmp_path)
+    record, point = m.connections["c1"], POINTS[0]
+    state = cm._PointState()
+    m._point_states["c1"] = {"zone-sp": state}
+    m._offer(record, point, state, 72.0)  # the poll before the write
+
+    async def answers_65(address, objid, prop):  # the device answers the read-back with 65
+        return 65.0
+    m.app.read_property = answers_65
+    asyncio.run(m.write_point("fbf/hq/ahu-1/zone-sp", None, 8))
+    assert state.last_value == 65.0
+    before = len(m.mqtt_client.published)
+    m._offer(record, point, state, 72.0)  # the next poll: back at 72
+    assert len(m.mqtt_client.published) == before + 1
+    assert json.loads(m.mqtt_client.published[-1][1])["value"] == 72.0

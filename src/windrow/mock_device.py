@@ -144,7 +144,7 @@ class MockTrendLog(_LocalObject, TrendLogObject):
         if self._source.objectIdentifier[0] in ("binary-value", "binary-input", "binary-output") or str(
             self._source.objectIdentifier[0]
         ).startswith("binary"):
-            datum = LogRecordLogDatum(enumValue=1 if str(value) == "active" else 0)
+            datum = LogRecordLogDatum(enumeratedValue=1 if str(value) == "active" else 0)
         else:
             datum = LogRecordLogDatum(realValue=float(value))
         now = datetime.datetime.now()  # noqa: DTZ005 - a BACnet device logs its local wall-clock time
@@ -181,7 +181,7 @@ class MockApplication(Application):
                 continue
             summaries.append(GetEventInformationEventSummary(
                 objectIdentifier=obj.objectIdentifier, eventState=obj.eventState,
-                acknowledgedTransitions=acked, eventTimeStamps=list(obj.eventTimeStamps),
+                acknowledgedTransitions=acked, eventTimestamps=list(obj.eventTimeStamps),
                 notifyType=obj.notifyType, eventEnable=obj.eventEnable, eventPriorities=[3, 3, 3],
             ))
         await self.response(GetEventInformationACK(context=apdu, listOfEventSummaries=summaries, moreEvents=False))
@@ -288,7 +288,7 @@ def _mock_schedule_objects(target) -> list:
         exceptionSchedule=[
             SpecialEvent(period={"calendarReference": calendar.objectIdentifier},
                          listOfTimeValues=[TimeValue(time=_time("00:00"), value=_binary("inactive"))], eventPriority=1),
-            SpecialEvent(period={"calendarEntry": CalendarEntry(weekNDay=bytes([11, 4, 4]))},
+            SpecialEvent(period={"calendarEntry": CalendarEntry(weeknday=bytes([11, 4, 4]))},
                          listOfTimeValues=[TimeValue(time=_time("07:00"), value=_binary("active")),
                                            TimeValue(time=_time("12:00"), value=_binary("inactive"))], eventPriority=10),
         ],
@@ -344,10 +344,20 @@ class MockDevice:
         # ponytail: one shared loop over every object rather than one task
         # per object - fine at hundreds of objects, revisit if per-point
         # poll_interval-style staggering is ever needed here too.
+        # The controller's own value for each object, kept here rather than read
+        # back from presentValue: on a commandable object presentValue is
+        # whatever level is in force, an operator's override included, and
+        # setting it writes level 16 - drifting from it copied the override
+        # into the controller's own level, where it stayed after the
+        # relinquish. A "fixed" object is left alone, as a real setpoint is.
+        own = {id(obj): obj.presentValue for obj, _ in self.objects}
         while True:
             await asyncio.sleep(INTERVAL)
             for obj, behavior in self.objects:
-                obj.presentValue = _next_value(obj.presentValue, behavior)
+                if behavior == "fixed":
+                    continue
+                own[id(obj)] = _next_value(own[id(obj)], behavior)
+                obj.presentValue = own[id(obj)]
 
 
 def _load_site_spec(path: str) -> list[dict]:

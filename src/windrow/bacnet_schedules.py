@@ -139,8 +139,8 @@ def calendar_entry(entry) -> dict:
         return {"date": date_text(entry.date)}
     if entry.dateRange is not None:
         return {"date_range": [date_text(entry.dateRange.startDate), date_text(entry.dateRange.endDate)]}
-    if entry.weekNDay is not None:
-        return {"week_n_day": _week_n_day(entry.weekNDay)}
+    if entry.weeknday is not None:
+        return {"week_n_day": _week_n_day(entry.weeknday)}
     return {}
 
 

@@ -78,7 +78,7 @@ def test_full_discover_learn_create_list_delete_flow(tmp_path):
 
         sub = mqtt_test_util.subscriber_client()
         received = {}
-        sub.on_message = lambda c, u, msg: received.update({msg.topic: json.loads(msg.payload)})
+        sub.on_message = lambda c, u, msg: msg.payload and received.update({msg.topic: json.loads(msg.payload)})  # an empty payload clears a retained topic
         sub.connect("localhost", 1883)
         sub.subscribe(f"{topic_prefix}/#")
 

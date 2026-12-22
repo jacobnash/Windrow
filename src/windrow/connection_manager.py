@@ -120,6 +120,7 @@ COMMANDABLE_TYPES = {
 # frozen into the state file as if it meant something.
 POINT_FIELDS = {
     "object_identifier", "label", "units", "description", "poll_interval",
+    "dis", "unit",  # explicit Haystack display name and unit, for a device that has none or a wrong one
     "his_collect_cov", "his_collect_cov_rate_limit", "his_collect_interval",
     "subscribe_cov", "trend_log", "sampling",
     # raw BACnet metadata from /learn (Windrow#19), published with the tags
@@ -405,6 +406,7 @@ class ConnectionManager:
         self._cov_live: set[int] = set()
         # per connection: set to re-read its priority arrays now (after a write)
         self._priority_wake: dict[str, asyncio.Event] = {}
+        self._point_states: dict[str, dict[str, _PointState]] = {}  # per connection, for write_point's read-back
         # Device inventory (Windrow#24) by (device instance, address key):
         # published on every connection's equip/tags for that device.
         self.inventory: dict[tuple, dict] = {}
@@ -630,6 +632,9 @@ class ConnectionManager:
                     tag_payload.setdefault(tag, value)
                 if unit:
                     tag_payload["unit"] = unit
+                # the name a person reads (Baler shows the topic's tail otherwise);
+                # a label is often a slug of the object name, so the caller can say
+                tag_payload["dis"] = point.get("dis") or point["label"]
                 mqtt_sink.publish_reading(self.mqtt_client, topic_prefix, f"{point['label']}/tags", json.dumps(tag_payload))
 
     def _find_point(self, topic: str) -> tuple[dict, dict]:
@@ -695,6 +700,12 @@ class ConnectionManager:
                 self._priority_wake[record["id"]].set()  # the array just changed: show it
             if present is not None:
                 mqtt_sink.publish_reading(self.mqtt_client, record["topic_prefix"], point["label"], present)
+                # what Baler now holds: the next poll compares against it, so a read-back the device
+                # later disagrees with is corrected at once rather than at the next change
+                state = self._point_states.get(record.get("id"), {}).get(point["label"])
+                if state is not None:
+                    state.last_value = present
+                    state.last_published_at = time.monotonic()
             return {"topic": topic, "priority": priority, "value": value, "present_value": present}
 
     async def refresh_inventory(self, device_address: str, device_instance: int, inventory: dict | None = None) -> dict | None:
@@ -737,6 +748,7 @@ class ConnectionManager:
             if task is not None:
                 task.cancel()
             removed = self.connections.pop(connection_id)
+            self._point_states.pop(connection_id, None)
             if removed.get("forward_alarms"):
                 self._background(self._unregister_alarms(removed))
             address = removed["device_address"]
@@ -970,6 +982,7 @@ class ConnectionManager:
         does NOT auto-cancel its children just because the task awaiting
         it was cancelled - confirmed, not assumed."""
         states = {point["label"]: _PointState() for point in record["points"]}
+        self._point_states[record.get("id")] = states  # write_point's read-back updates them
         point_tasks = [
             asyncio.get_event_loop().create_task(self._poll_point(record, point, states[point["label"]]))
             for point in record["points"]
