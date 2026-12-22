@@ -66,6 +66,32 @@ class MockNotificationClass(_LocalObject, NotificationClassObject):
     this one's recipient-list (Baler#164)."""
 
 
+class _DefaultApplies:
+    """A new relinquish-default takes effect at once when no level is in force, as on a real
+    controller (BACnet clause 19.2). bacpypes3's Commandable only recomputes presentValue when the
+    priority array changes, so a default written with every level empty stayed unseen until the
+    next command (QA R2: set 73, then 72, and the point still read 70)."""
+
+    async def write_property(self, attr, value, index=None, priority=None):
+        await super().write_property(attr, value, index, priority)
+        if isinstance(attr, int):  # from the network, a property is a number
+            attr = self._property_identifier_class(attr).attr
+        if attr == "relinquishDefault":
+            self.recalculating()
+
+
+class _AnalogValueCmd(_DefaultApplies, AnalogValueObjectCmd):
+    pass
+
+
+class _AnalogValueIR(_DefaultApplies, AnalogValueObjectIR):
+    pass
+
+
+class _BinaryValueCmd(_DefaultApplies, BinaryValueObjectCmd):
+    pass
+
+
 def _make_object(spec: dict, intrinsic_reporting: bool = False):
     kwargs = dict(
         objectIdentifier=(spec["object_type"], spec["instance"]),
@@ -79,7 +105,7 @@ def _make_object(spec: dict, intrinsic_reporting: bool = False):
     # at priority 16 (bacpypes3's default for a plain presentValue set), so
     # an operator write at e.g. 8 overrides it until relinquished.
     if spec["object_type"] == "binaryValue":
-        return BinaryValueObjectCmd(**kwargs)
+        return _BinaryValueCmd(**kwargs)
     if spec.get("units"):
         kwargs["units"] = spec["units"]
     # COV (Baler#127): bacpypes3's analog COV detection compares against
@@ -94,13 +120,13 @@ def _make_object(spec: dict, intrinsic_reporting: bool = False):
         # notification-class,1. Write present-value past a limit (priority
         # 8) to raise one; relinquish it to clear it.
         start = float(spec["initial_value"])
-        return AnalogValueObjectIR(
+        return _AnalogValueIR(
             **kwargs, eventState="normal", timeDelay=0, notificationClass=1,
             highLimit=float(spec.get("high_limit", start + 10)), lowLimit=float(spec.get("low_limit", start - 10)),
             deadband=1.0, limitEnable=[1, 1], eventEnable=[1, 1, 1], ackedTransitions=[1, 1, 1],
             notifyType="alarm", eventTimeStamps=[TimeStamp(sequenceNumber=0)] * 3, eventDetectionEnable=True,
         )
-    return AnalogValueObjectCmd(**kwargs)
+    return _AnalogValueCmd(**kwargs)
 
 
 def _next_value(value, behavior: str):

@@ -243,3 +243,46 @@ def test_an_override_on_the_mock_device_shows_up_in_the_published_priority(tmp_p
     overridden = next(p for p in priorities if p["active"] == 8)
     assert overridden["levels"] == {"8": 75.0}
     assert priorities[-1] == {"active": None, "levels": {}}  # released
+
+
+def test_a_new_relinquish_default_applies_at_once_when_no_level_is_held(tmp_path):
+    """QA R2: with every level empty, Windrow's level-17 write set the relinquish-default but the
+    mock's presentValue stayed at the old default (bacpypes3 recomputes only when the priority
+    array changes). A real controller applies it at once; the mock now does too. Over the wire:
+    Windrow's own write_point, its read-back, and a second client's read."""
+    from bacpypes3.app import Application
+
+    from windrow.mock_device import MockDevice
+
+    device_port, windrow_port, panel_port = _free_udp_port(), _free_udp_port(), _free_udp_port()
+
+    def parse(port, instance, name=None):
+        argv = ["--address", f"127.0.0.1/32:{port}", "--instance", str(instance)] + (["--name", name] if name else [])
+        return SimpleArgumentParser().parse_args(argv)
+
+    spec = [{"object_type": "analogValue", "instance": 1, "object_name": "zone-sp", "units": "degreesFahrenheit",
+             "initial_value": 70.0, "behavior": "fixed"}]
+    out = {}
+
+    async def run():
+        mock = MockDevice(parse(device_port, 3457, "mock"), site_spec=spec)
+        windrow_app = Application.from_args(parse(windrow_port, 4194004))
+        panel = Application.from_args(parse(panel_port, 4194005))
+        address = f"127.0.0.1:{device_port}"
+        manager = cm.ConnectionManager(windrow_app, NullMqtt(), str(tmp_path / "c.json"))
+        manager.connections["c"] = {"id": "c", "device_address": address, "device_instance": 3457,
+                                    "topic_prefix": "fbf/mock",
+                                    "points": [{"object_identifier": "analog-value,1", "label": "zone-sp"}]}
+        try:
+            out["73"] = await manager.write_point("fbf/mock/zone-sp", 73.0, 17)
+            out["72"] = await manager.write_point("fbf/mock/zone-sp", 72.0, 17)
+            out["panel"] = await panel.read_property(address, "analog-value,1", "present-value")
+        finally:
+            windrow_app.close()
+            panel.close()
+            mock.app.close()
+
+    asyncio.run(run())
+    assert (out["73"]["previous_default"], out["73"]["present_value"]) == (70.0, 73.0)
+    assert (out["72"]["previous_default"], out["72"]["present_value"]) == (73.0, 72.0)
+    assert float(out["panel"]) == 72.0
