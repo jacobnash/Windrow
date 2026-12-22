@@ -77,6 +77,18 @@ def parse_time(text, where: str = "time"):
     return Time((hour, minute, second, hundredths))
 
 
+def date_range(start, end, where: str):
+    """A DateRange; a fully given range that ends before it starts is refused (the device would take it
+    and the schedule would never apply)."""
+    from bacpypes3.basetypes import DateRange
+
+    a, b = parse_date(start, where), parse_date(end, where)
+    ka, kb = tuple(a)[:3], tuple(b)[:3]
+    if all(v < 255 for v in ka + kb) and max(ka[1], kb[1]) <= 12 and max(ka[2], kb[2]) <= 31 and kb < ka:
+        raise ScheduleWriteError(f"{where}: ends before it starts ({start} to {end})")
+    return DateRange(startDate=a, endDate=b)
+
+
 def _week_n_day(spec, where: str) -> bytes:
     if not isinstance(spec, dict) or set(spec) - {"month", "week", "weekday"}:
         raise ScheduleWriteError(f"{where}: week_n_day is {{month, week, weekday}} (null for any)")
@@ -93,7 +105,7 @@ def _week_n_day(spec, where: str) -> bytes:
 
 def calendar_entry(period, where: str):
     """{date} | {date_range} | {week_n_day} -> a CalendarEntry."""
-    from bacpypes3.basetypes import CalendarEntry, DateRange
+    from bacpypes3.basetypes import CalendarEntry
 
     if not isinstance(period, dict) or len(period) != 1:
         raise ScheduleWriteError(f"{where}: a period is one of {{date}}, {{date_range}}, {{week_n_day}}")
@@ -103,7 +115,7 @@ def calendar_entry(period, where: str):
     if kind == "date_range":
         if not isinstance(value, list) or len(value) != 2:
             raise ScheduleWriteError(f"{where}: date_range is [start, end]")
-        return CalendarEntry(dateRange=DateRange(startDate=parse_date(value[0], where), endDate=parse_date(value[1], where)))
+        return CalendarEntry(dateRange=date_range(value[0], value[1], where))
     if kind == "week_n_day":
         return CalendarEntry(weeknday=_week_n_day(value, where))
     raise ScheduleWriteError(f"{where}: unknown period {kind!r}")
@@ -195,7 +207,7 @@ def validate_schedule(body: dict, schedule: dict) -> list[tuple[str, Any]]:
     """[(BACnet property, value)] for every field of a write_schedule body
     that's present, encoded for `schedule` (as read now). Raises
     ScheduleWriteError before anything is written."""
-    from bacpypes3.basetypes import DailySchedule, DateRange, SpecialEvent
+    from bacpypes3.basetypes import DailySchedule, SpecialEvent
     from bacpypes3.constructeddata import ArrayOf
 
     unknown = set(body) - set(SCHEDULE_FIELDS)
@@ -207,8 +219,7 @@ def validate_schedule(body: dict, schedule: dict) -> list[tuple[str, Any]]:
         period = body["effective_period"]
         if not isinstance(period, list) or len(period) != 2:
             raise ScheduleWriteError("effective_period is [start, end]")
-        writes.append(("effective-period", DateRange(startDate=parse_date(period[0], "effective_period"),
-                                                     endDate=parse_date(period[1], "effective_period"))))
+        writes.append(("effective-period", date_range(period[0], period[1], "effective_period")))
     if "weekly" in body:
         weekly = body["weekly"]
         if not isinstance(weekly, dict) or set(weekly) != set(WEEKDAYS):

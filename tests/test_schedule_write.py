@@ -50,10 +50,18 @@ def test_a_full_schedule_write_validates_into_writes_in_order():
     ({"exceptions": [{"period": {"date": "2026-12-25"}, "priority": 0, "times": []}]}, "priority is 1-16"),
     ({"default": "inactive", "colour": "red"}, "unknown schedule field"),
     ({}, "nothing to write"),
+    ({"effective_period": ["2026-12-31", "2026-01-01"]}, r"ends before it starts \(2026-12-31 to 2026-01-01\)"),
+    ({"exceptions": [{"period": {"date_range": ["2026-12-27", "2026-12-24"]}, "times": []}]}, "ends before it starts"),
 ])
 def test_a_malformed_schedule_write_is_refused(body, match):
     with pytest.raises(bsw.ScheduleWriteError, match=match):
         bsw.validate_schedule(body, BINARY)
+
+
+def test_a_range_given_with_wildcards_is_not_ordered():
+    # "every year from Dec 24 to Jan 2" can't be put in order without a year: left to the device
+    bsw.validate_schedule({"exceptions": [{"period": {"date_range": ["*-12-24", "*-01-02"]}, "times": []}]}, BINARY)
+    bsw.validate_schedule({"effective_period": ["2026-01-01", "2026-12-31"]}, BINARY)
 
 
 def test_values_are_encoded_for_what_the_schedule_drives():
