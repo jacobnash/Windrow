@@ -250,6 +250,9 @@ def validate_points(points) -> list[dict]:
             raise ValueError(f"each point must be an object, got {point!r}")  # noqa: TRY004 - ValueError means 400 / ok:false
         connection_store.check_text("object_identifier", point.get("object_identifier"))
         label = connection_store.check_text("label", point.get("label"))
+        if discovery.topic_label(label) != label.strip() or not label.strip():
+            raise ValueError(f"label {label!r} is a topic segment: no spaces or + # < > \" {{ }} | \\ ^ ` "
+                             f"(try {discovery.topic_label(label)!r}, and put the name in dis)")
         if label in labels:
             raise ValueError(f"duplicate point label {label!r}")
         labels.add(label)

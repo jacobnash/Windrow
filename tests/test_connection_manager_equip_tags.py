@@ -130,3 +130,24 @@ def test_the_mock_hospital_provisions_points_with_units_and_names():
     kind, inst = p["object_identifier"].split(",")
     obj = by_instance[("binaryValue" if kind == "binary-value" else "analogValue", int(inst))]
     assert p["units"] == obj["units"] and p["dis"] == obj["object_name"]
+
+
+def test_a_learned_object_name_becomes_a_safe_topic_label():
+    """Devices name objects "Zone Air Temp"; a topic with a space can't become Baler's point
+    id (a URI), so every message from it was lost. The name goes in dis."""
+    from windrow.discovery import topic_label
+
+    assert topic_label("Zone Air Temp") == "Zone_Air_Temp"
+    assert topic_label("AHU-1 DA-T #2 <calc>") == "AHU-1_DA-T_2_calc_"
+    assert topic_label("zone-temp") == "zone-temp"
+
+
+def test_a_label_that_cant_be_a_topic_is_refused():
+    import pytest
+
+    from windrow.connection_manager import validate_points
+
+    for bad in ("Zone Air Temp", "a+b", "x#", "q\"t"):
+        with pytest.raises(ValueError, match="is a topic segment"):
+            validate_points([{"object_identifier": "analog-value,1", "label": bad}])
+    assert validate_points([{"object_identifier": "analog-value,1", "label": "ahu/zone-temp"}])

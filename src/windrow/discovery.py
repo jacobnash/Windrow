@@ -8,6 +8,7 @@ protocol code of our own.
 
 import asyncio
 import os
+import re
 
 from bacpypes3.apdu import AbortPDU, ErrorRejectAbortNack
 from bacpypes3.app import Application
@@ -65,6 +66,17 @@ LEARN_BATCH = 16
 # splatted in as a keyword it doesn't know (Baler#140).
 DISCOVER_PARAMS = ("low_limit", "high_limit", "address", "timeout")
 
+
+
+# What can't be in a topic segment Baler turns into a point id (a URI): MQTT's wildcards,
+# whitespace, and what an IRI can't hold. Real devices name objects "Zone Air Temp".
+_UNSAFE = re.compile(r'[\s+#<>"{}|\\^`]+')
+
+
+def topic_label(name: str) -> str:
+    """An object name as a topic label: unsafe runs become "_" ("Zone Air Temp" ->
+    "Zone_Air_Temp"); the name itself is kept as the point's dis."""
+    return _UNSAFE.sub("_", str(name).strip()) or "_"
 
 def discover_params(body: dict) -> dict:
     return {k: body[k] for k in DISCOVER_PARAMS if k in body}
@@ -251,9 +263,11 @@ async def learn_points(app: Application, device_address: str, device_instance: i
             if str(obj_id[0]) == STRUCTURED_VIEW:
                 continue
             props = by_object[str(obj_id)]
+            name = raw_value(props.get("object_name")) or str(obj_id)
             point = {
                 "object_identifier": str(obj_id),
-                "label": raw_value(props.get("object_name")) or str(obj_id),
+                "label": topic_label(name),
+                "dis": name,
                 "present_value": raw_value(props.get("present_value")),
                 "units": raw_value(props.get("units")),
                 "description": raw_value(props.get("description")),
