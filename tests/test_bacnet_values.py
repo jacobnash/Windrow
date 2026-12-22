@@ -24,3 +24,17 @@ def test_unknown_type_falls_back_to_str():
             return "weird-value"
 
     assert normalize_value(Weird()) == "weird-value"
+
+
+def test_a_single_precision_real_reads_as_its_decimal():
+    """A BACnet Real is 32-bit: a COV notification's 69.46 decodes as 69.45999908447266."""
+    import struct
+
+    from bacpypes3.primitivedata import Real
+
+    from windrow.bacnet_values import normalize_value
+
+    as_sent = struct.unpack("f", struct.pack("f", 69.46))[0]
+    assert normalize_value(Real(as_sent)) == 69.46
+    assert normalize_value(Real(72.0)) == 72.0
+    assert normalize_value(1.1) == 1.1  # a plain float (Modbus, a double) is left alone

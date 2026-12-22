@@ -4,7 +4,7 @@ static CLI bridge and the dynamic connection manager alike) - one place to
 get this right instead of two.
 """
 
-from bacpypes3.primitivedata import Enumerated
+from bacpypes3.primitivedata import Enumerated, Real
 
 
 def normalize_value(value):
@@ -13,6 +13,9 @@ def normalize_value(value):
     Check Enumerated before the int/float branch or it's shadowed."""
     if isinstance(value, Enumerated):
         return str(value)
+    if isinstance(value, Real):
+        # a BACnet Real is single precision: 69.46 arrives as 69.45999908447266 (as discovery.raw_value)
+        return float(f"{float(value):.7g}")
     if isinstance(value, (int, float, str, bool)) or value is None:
         return value
     return str(value)
