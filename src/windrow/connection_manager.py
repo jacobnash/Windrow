@@ -312,6 +312,13 @@ class PointWriteError(ValueError):
     pass
 
 
+class InvalidCommand(PointWriteError):
+    """The command itself is wrong (a malformed schedule), not the device: the outcome says
+    `invalid`, so the caller can answer 400 rather than blame the controller."""
+
+    invalid = True
+
+
 class ReadFailed(RuntimeError):
     """The device answered a read with an error, reject, abort or nothing."""
 
@@ -526,7 +533,7 @@ class ConnectionManager:
                 else:
                     writes = bacnet_schedule_write.validate_calendar(fields)
             except bacnet_schedule_write.ScheduleWriteError as exc:
-                raise PointWriteError(str(exc)) from None
+                raise InvalidCommand(str(exc)) from None
             print(f"writing {objid} on {address} ({', '.join(p for p, _ in writes)})"
                   f"{f' for {who}' if who else ''}{f': {reason}' if reason else ''}")
             done: list[str] = []

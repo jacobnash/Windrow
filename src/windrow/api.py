@@ -845,6 +845,8 @@ def _make_on_command(
                 except Exception as exc:  # noqa: BLE001 - one bad command must not crash the mqtt loop thread
                     span.set_attribute("error", str(exc))
                     outcome = {"ok": False, "error": str(exc) if not isinstance(exc, KeyError) else f"missing {exc}"}
+                    if getattr(exc, "invalid", False):  # the command was wrong, not the device
+                        outcome["invalid"] = True
                 except ErrorRejectAbortNack as exc:
                     # bacpypes3's Error/Reject/Abort are BaseExceptions: past
                     # `except Exception` they'd escape into paho's network thread

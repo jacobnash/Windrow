@@ -226,11 +226,28 @@ def test_write_a_calendar_on_the_mock_device(tmp_path):
 def test_a_bad_write_to_the_mock_sends_nothing_and_a_missing_object_is_refused(tmp_path):
     async def body(manager):
         before = (await manager.connection_schedules("c1"))["schedules"][0]
-        with pytest.raises(cm.PointWriteError, match="active/inactive"):
+        with pytest.raises(cm.InvalidCommand, match="active/inactive"):  # the command's fault: `invalid`
             await manager.write_schedule("c1", {"object": "schedule,1", "weekly": WEEK, "default": 72.5})
-        with pytest.raises(cm.PointWriteError, match="can't read schedule,9"):
+        with pytest.raises(cm.PointWriteError, match="can't read schedule,9") as missing:
             await manager.write_schedule("c1", {"object": "schedule,9", "default": "inactive"})
+        assert not getattr(missing.value, "invalid", False)  # the device's: not `invalid`
         return before, (await manager.connection_schedules("c1"))["schedules"][0]
 
     before, after = _with_mock(tmp_path, body)
     assert after == before  # the valid weekly in the refused command wasn't written either
+
+
+def test_a_malformed_command_says_invalid_in_its_outcome(loop_thread):
+    """Baler answers 400 for `invalid` (the command was wrong) and 502 otherwise (the site or
+    the device failed): the outcome has to tell them apart."""
+    class Refusing(FakeManager):
+        async def write_schedule(self, *a, **k):
+            raise cm.InvalidCommand("weekly has all seven days")
+
+    client = Client()
+    on_command = _make_on_command(Refusing(), loop_thread, "site-a", "inst-1")
+    on_command(client, None, SimpleNamespace(topic="cmd/site-a/inst-1/write-schedule", payload=json.dumps(
+        {"action": "write_schedule", "id": "c1", "request_id": "r1", "expires_at": time.time() + 30,
+         "object": "schedule,1", "weekly": {}}).encode()))
+    (_t, out), = client.published
+    assert out["ok"] is False and out["invalid"] is True and "seven days" in out["error"]
