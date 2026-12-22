@@ -85,6 +85,9 @@ def test_binary_values_and_relinquish(tmp_path):
     ("fbf/hq/ahu-1/zone-sp", None, 17, "not relinquished"),
     ("fbf/hq/ahu-1/zone-sp", "warm", 8, "analog"),
     ("fbf/hq/ahu-1/fan", "maybe", 8, "binary"),
+    ("fbf/hq/ahu-1/zone-sp", float("nan"), 8, "only a finite number"),  # NaN passes any range check
+    ("fbf/hq/ahu-1/zone-sp", "NaN", 8, "only a finite number"),
+    ("fbf/hq/ahu-1/zone-sp", float("inf"), 17, "only a finite number"),
 ])
 def test_rejected_writes_never_reach_the_device(tmp_path, topic, value, priority, msg):
     m = _manager(tmp_path)
@@ -97,6 +100,15 @@ def test_level_17_writes_relinquish_default(tmp_path):
     m = _manager(tmp_path)
     asyncio.run(m.write_point("fbf/hq/ahu-1/zone-sp", 68.0, 17))
     assert m.app.writes == [("10.0.0.5", "analog-value,1", "relinquish-default", 68.0, None)]
+
+
+def test_level_17_says_what_the_default_was(tmp_path):
+    """So the caller can record it and put it back."""
+    m = _manager(tmp_path)
+    m.app.values["analog-value,1"] = 72.0
+    out = asyncio.run(m.write_point("fbf/hq/ahu-1/zone-sp", 68.0, 17))
+    assert out["previous_default"] == 72.0
+    assert "previous_default" not in asyncio.run(m.write_point("fbf/hq/ahu-1/zone-sp", 70.0, 8))
 
 
 def test_expired_command_is_not_applied(tmp_path):

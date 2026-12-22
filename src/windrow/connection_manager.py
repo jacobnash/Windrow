@@ -678,6 +678,15 @@ class ConnectionManager:
             # command channel it escaped into paho's network thread. It also
             # had no timeout (Baler#84: a request to a device that stopped
             # answering never returns).
+            previous = None
+            if priority == 17:
+                # what it was, so the caller can record it and put it back; a failed read
+                # doesn't stop the write
+                try:
+                    old = await asyncio.wait_for(self.app.read_property(address, objid, "relinquish-default"), READ_TIMEOUT)
+                    previous = None if isinstance(old, (ErrorRejectAbortNack, ErrorType)) else normalize_value(old)
+                except (Exception, ErrorRejectAbortNack) as exc:  # noqa: BLE001
+                    span.set_attribute("previous_default_error", repr(exc))
             try:
                 if priority == 17:
                     write = self.app.write_property(address, objid, "relinquish-default", bacnet_value)
@@ -706,7 +715,10 @@ class ConnectionManager:
                 if state is not None:
                     state.last_value = present
                     state.last_published_at = time.monotonic()
-            return {"topic": topic, "priority": priority, "value": value, "present_value": present}
+            out = {"topic": topic, "priority": priority, "value": value, "present_value": present}
+            if priority == 17:
+                out["previous_default"] = previous
+            return out
 
     async def refresh_inventory(self, device_address: str, device_instance: int, inventory: dict | None = None) -> dict | None:
         """Read the device's inventory (or take one just read, from the
@@ -1413,6 +1425,9 @@ def _to_bacnet(value, obj_type: str):
     if isinstance(value, bool):
         return 1.0 if value else 0.0
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError) as exc:
         raise PointWriteError(f"can't write {value!r} to an analog point") from exc
+    if not math.isfinite(number):  # a controller can't hold NaN or infinity, and NaN passes any range check
+        raise PointWriteError(f"can't write {value!r} to an analog point: only a finite number")
+    return number
