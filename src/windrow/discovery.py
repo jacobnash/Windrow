@@ -203,6 +203,31 @@ async def _read_batch(app: Application, device_address: str, object_ids: list) -
     return results
 
 
+def _too_big(exc) -> bool:
+    """An abort that means the answer didn't fit one APDU (the same check as _read_batch's)."""
+    text = str(exc)
+    return any(x in text for x in ("too-long", "segmentation", "buffer-overflow"))
+
+
+async def _object_list(app: Application, device_address: str, device_instance: int) -> list:
+    """The device's object-list: whole if it fits (or the device segments), else its length (index 0)
+    and then one element at a time - a controller that can't segment, with more objects than one
+    APDU holds (common on MS/TP behind a router), aborts the whole read."""
+    dev = f"device,{device_instance}"
+    try:
+        return list(await asyncio.wait_for(app.read_property(device_address, dev, "object-list"), LEARN_TIMEOUT))
+    except ErrorRejectAbortNack as exc:
+        # a BaseException in bacpypes3 - an ordinary error here, like _read_batch's
+        if not _too_big(exc):
+            raise RuntimeError(f"{device_address} refused reading {dev}'s object-list: {exc}") from None
+    try:
+        count = int(await asyncio.wait_for(app.read_property(device_address, dev, "object-list", 0), LEARN_TIMEOUT))
+        return [await asyncio.wait_for(app.read_property(device_address, dev, "object-list", i), LEARN_TIMEOUT)
+                for i in range(1, count + 1)]
+    except ErrorRejectAbortNack as exc:
+        raise RuntimeError(f"{device_address} refused reading {dev}'s object-list one entry at a time: {exc}") from None
+
+
 async def learn_points(app: Application, device_address: str, device_instance: int) -> list[dict]:
     """Reads a device's object-list, then batches a read of
     object-name/present-value/units per object - the "here's what's on
@@ -230,13 +255,8 @@ async def learn_points(app: Application, device_address: str, device_instance: i
         # ObjectType also doesn't compare equal to a plain str directly
         # (`obj_id[0] == "device"` is always False, confirmed live) - str()
         # it first.
-        try:
-            object_list = await asyncio.wait_for(
-                app.read_property(device_address, f"device,{device_instance}", "object-list"), LEARN_TIMEOUT
-            )
-        except ErrorRejectAbortNack as exc:
-            # a BaseException in bacpypes3 - an ordinary error here, like _read_batch's
-            raise RuntimeError(f"{device_address} refused reading device,{device_instance}'s object-list: {exc}") from None
+        object_list = await _object_list(app, device_address, device_instance)
+        span.set_attribute("object_count", len(object_list))
         object_ids = [ObjectIdentifier(obj_id) for obj_id in object_list if str(obj_id[0]) != "device"]
 
         if not object_ids:
