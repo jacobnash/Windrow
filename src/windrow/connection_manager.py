@@ -394,6 +394,9 @@ class ConnectionManager:
         self.site_id = site_id
         self.instance_id = instance_id
         self.connections: dict[str, dict] = {}
+        # set when a forward_alarms connection's device answers again after failing: a controller that
+        # restarted has forgotten its recipients, so _keep_alarms checks now instead of within the hour
+        self._alarm_wake: dict[str, asyncio.Event] = {}
         self.tasks: dict[str, asyncio.Task] = {}
         # In-memory poll health per connection, never persisted (Baler#110).
         self.status = PollStatus()
@@ -1105,6 +1108,8 @@ class ConnectionManager:
                     print(f"read recovered for {point['object_identifier']} after {failures} failures")
                     # a device that went away has probably dropped its subscriptions too
                     state.resubscribe.set()
+                    if record.get("forward_alarms"):  # ... and its alarm recipients
+                        self._alarm_wake.setdefault(record.get("id"), asyncio.Event()).set()
                 read_at = time.time()
                 if trended and (first_read or failures) and last_ok is not None:
                     # what the controller logged while we weren't reading it
@@ -1238,6 +1243,7 @@ class ConnectionManager:
         already in alarm, and do both again every ALARM_REFRESH_INTERVAL (and
         with back-off after a failure). Never ends the poll loop it runs in."""
         address = record["device_address"]
+        wake = self._alarm_wake.setdefault(record.get("id"), asyncio.Event())
         failures = 0
         while True:
             try:
@@ -1262,7 +1268,11 @@ class ConnectionManager:
                 if failures in (1, 5) or failures % 50 == 0:
                     print(f"alarm setup for {address} failed ({failures}x): {exc!r}")
                 delay = failure_backoff(30.0, failures)
-            await asyncio.sleep(delay)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(wake.wait(), delay)
+            if wake.is_set():
+                wake.clear()
+                print(f"{address} answers again: checking it still sends us its alarms")
 
     async def _unregister_alarms(self, record: dict) -> None:
         address = record["device_address"]
