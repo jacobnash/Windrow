@@ -13,6 +13,7 @@ import re
 from bacpypes3.apdu import AbortPDU, ErrorRejectAbortNack
 from bacpypes3.app import Application
 from bacpypes3.basetypes import DeviceObjectReference, ErrorType
+from bacpypes3.constructeddata import AnyAtomic
 from bacpypes3.pdu import Address
 from bacpypes3.primitivedata import ObjectIdentifier, Real
 
@@ -168,6 +169,8 @@ def raw_value(value):
         return ref
     if isinstance(value, ObjectIdentifier):
         return str(value)
+    if isinstance(value, AnyAtomic):  # a schedule's present-value: whatever atomic type it schedules
+        return raw_value(value.get_value())
     if isinstance(value, list):
         return [raw_value(v) for v in value]
     if isinstance(value, Real):
