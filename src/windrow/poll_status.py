@@ -18,6 +18,15 @@ MAX_FAILING_LISTED = 20
 MAX_ERROR_LEN = 300
 
 
+def error_text(error) -> str:
+    """What went wrong, in words: a timeout's own text is empty (str(TimeoutError()) == ""), which
+    left a failing connection with no reason shown."""
+    text = str(error).strip()
+    if not text:
+        text = "the device didn't answer in time" if isinstance(error, TimeoutError) else type(error).__name__
+    return text[:MAX_ERROR_LEN]
+
+
 class PollStatus:
     def __init__(self, now=time.time):
         self._now = now
@@ -49,7 +58,7 @@ class PollStatus:
         now = self._now()
         entry = self._entry(connection_id)
         entry["last_poll_at"] = entry["last_error_at"] = now
-        entry["last_error"] = str(error)[:MAX_ERROR_LEN]
+        entry["last_error"] = error_text(error)
         entry["failing"].update([labels] if isinstance(labels, str) else labels)
 
     def snapshot(self, connection_id: str, point_count: int) -> dict:

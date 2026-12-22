@@ -163,3 +163,16 @@ def test_test_read_decodes_a_typed_point(mgr, monkeypatch):
     monkeypatch.setattr(mgr, "_new_client", lambda record: client)
     out = asyncio.run(mgr.test_read("10.0.0.5", 4, point={"type": "int16", "scale": 0.5}))
     assert out["register"] == 4 and out["value"] == 37.0
+
+
+def test_a_timeout_is_named_not_blank():
+    """str(TimeoutError()) is empty: a device that stops answering must still say why it's failing."""
+    import asyncio
+
+    status = PollStatus(now=lambda: 100.0)
+    status.failure("c", "sat", asyncio.TimeoutError())
+    assert status.snapshot("c", 1)["last_error"] == "the device didn't answer in time"
+    status.failure("c", "sat", KeyError())
+    assert status.snapshot("c", 1)["last_error"] == "KeyError"
+    status.failure("c", "sat", RuntimeError("segmentation not supported"))
+    assert status.snapshot("c", 1)["last_error"] == "segmentation not supported"
