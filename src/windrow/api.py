@@ -1073,10 +1073,7 @@ async def async_main(args) -> None:
     started_at = _now_iso()
     networks = node_networks(getattr(args, "address", None), args.modbus_scan_cidr)
 
-    verifier = command_auth.Verifier(
-        args.command_key, args.command_state_file, args.site_id or "", args.instance_id,
-        max_age=args.command_max_age, allow_unsigned=args.allow_unsigned_commands,
-    ) if command_topic else None
+    verifier = command_auth.Verifier.from_args(args, args.site_id or "", args.instance_id) if command_topic else None
     if verifier is not None and verifier.kid is None and not args.allow_unsigned_commands:
         print("no command key (WINDROW_COMMAND_KEY): every command on the command channel will be refused")
 
@@ -1192,21 +1189,7 @@ def main() -> None:
     parser.add_argument("--announce-state-file", default="windrow-announced.json")
     parser.add_argument("--resolve-interval", type=float, default=300.0,
                         help="seconds between re-resolving connections' device_name by announcement or DNS")
-    parser.add_argument(
-        "--command-key", default=os.environ.get("WINDROW_COMMAND_KEY"),
-        help="the key Baler signs this instance's commands with, <kid>.<base64url key>, given at enrolment "
-        "(windrow.command_auth). Prefer the WINDROW_COMMAND_KEY environment variable: arguments show in ps",
-    )
-    parser.add_argument("--command-state-file", default="windrow-command-counter.json",
-                        help="the highest command counter accepted, so a replay is refused across restarts")
-    parser.add_argument("--command-max-age", type=float, default=60.0,
-                        help="seconds a signed command stays valid (older ones are refused as stale)")
-    parser.add_argument(
-        "--allow-unsigned-commands", action="store_true",
-        default=os.environ.get("WINDROW_ALLOW_UNSIGNED_COMMANDS", "") in ("1", "true", "yes"),
-        help="accept commands without a valid signature. Only for a sender that can't sign yet: anyone who "
-        "can publish on the command topic can then write points",
-    )
+    command_auth.add_args(parser)
     bacnet_network.add_network_args(parser)
     args = parser.parse_args()
     for attr in ("state_file", "modbus_state_file", "devices_state_file"):

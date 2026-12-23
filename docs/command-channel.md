@@ -30,8 +30,12 @@ python -m windrow.api --address 192.168.128.63/24:47820 --mqtt-host localhost \
 
 ## Signed commands
 
-Every command must be signed by Baler with this instance's key
-(`windrow.command_auth`; Baler's `baler.command_sign`). The broker's ACL is
+Every command must be signed with this instance's key
+(`windrow.command_auth`; Baler's `baler.command_sign`). This holds for both
+command handlers: `windrow.api` and `windrow.haystack_source` (a Haystack
+source started with `--site-id`). Both take the same options below;
+`haystack_source`'s counter file defaults to
+`windrow-haystack-command-counter.json`. The broker's ACL is
 not enough on its own: an embedded broker has delivered a client's last will
 without checking it, and a site's own device account may publish on its
 command topic anyway.
@@ -40,14 +44,18 @@ command topic anyway.
   `<kid>.<base64url key>`. Baler issues it once, when the device account is
   enrolled with its instance id (`POST /auth/users {..., "role": "device",
   "instance": ...}`), or later with `POST /writes/keys {site, instance}`
-  (rotation: the old key stops at once). Put it next to `MQTT_USERNAME` and
+  (rotation: Baler stops signing with the old key at once). Put it next to `MQTT_USERNAME` and
   `MQTT_PASSWORD` (for a Pi, in `/etc/windrow/edge.env`). The Windrow that
   single-node Baler runs itself gets it automatically.
 - `--command-state-file` (default `windrow-command-counter.json`): the highest
-  counter accepted per key id, written before the command runs. A replay
-  stays refused across restarts.
-- `--command-max-age` (default 60 s): older commands are refused as stale, as
-  are commands signed more than 30 s in the future. Keep the clock on NTP.
+  counter accepted per key id. It is written before the command runs, then
+  fsynced, renamed into place, and its directory fsynced. A replay stays
+  refused across restarts. If the file is missing at start (first start, new
+  container, wiped directory), a command signed before the process started
+  is refused as `replayed`.
+- `--command-max-age` (default 60 s): older commands are refused as stale.
+- `--command-max-skew` (default 30 s): commands signed further than this in
+  the future are refused as stale. Keep the clock on NTP.
 - `--allow-unsigned-commands` (`WINDROW_ALLOW_UNSIGNED_COMMANDS=1`): accept
   commands without a valid signature. Only for a sender that can't sign yet.
   With it on, anyone who can publish on the topic can write points.
@@ -67,7 +75,33 @@ A refused command runs nothing. Windrow answers it on `.../result` with
 - `bad_mac`: the MAC is wrong, or the key id is someone else's.
 - `replayed`: the counter is not above the last one accepted.
 - `stale`: the command is outside the time window.
-- `no_key`: this Windrow has no key.
+- `no_key`: this Windrow has no key (none given, `revoked`, or unreadable).
+- `bad_state`: the counter file was unreadable. See below.
+
+**A corrupt counter file.** It is moved aside as
+`<file>.corrupt-<unix time>` and logged. Windrow keeps running: it does not
+exit or crash-loop. It refuses every command (`bad_state`) until an
+operator has looked at the file and deleted `<file>.corrupt-*`; a restart
+does not clear it. Once it is deleted, counters start again, and anything
+signed before that moment is refused.
+
+**Revoking or replacing a key at the device.** A command runs only if it
+verifies under the key this Windrow holds. Baler's rotation and revocation
+(`POST /writes/keys`, `/writes/keys/revoke`) change only what Baler signs
+with: **a compromised key stays valid at the device until it is rotated
+there.** If a key leaked:
+
+1. In Baler, issue a new key for the instance (`POST /writes/keys {site,
+   instance}`). Baler stops using the old one at once.
+2. At the device, set `WINDROW_COMMAND_KEY` to the new key and restart
+   Windrow. The old key's commands are then refused as `bad_mac`, whatever
+   their counter and time.
+3. To cut a device off without a new key, set `WINDROW_COMMAND_KEY=revoked`
+   and restart it. Every command is then refused as `no_key`. In Baler,
+   revoke as well (`POST /writes/keys/revoke`).
+
+Until step 2 or 3 is done, whoever holds the old key can command that
+device.
 
 Each refusal is counted by reason in the status heartbeat
 (`commands_refused`) and logged with the topic, action, key id and counter,

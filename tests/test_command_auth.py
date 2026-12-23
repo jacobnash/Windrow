@@ -1,4 +1,4 @@
-"""Signed commands (windrow.command_auth): the command channel runs only what Baler signed with this instance's
+"""Signed commands (windrow.command_auth): the command channel runs only what verifies under this instance's
 key, once, recently. Commands here are signed by a signer written in this file from the documented format
 (Baler's baler.command_sign), and one test vector is shared with Baler's tests/test_single_signed_commands.py."""
 
@@ -125,6 +125,7 @@ def test_a_replayed_command_is_refused_also_after_a_restart(loop, tmp_path):
 
 
 def test_a_stale_or_future_command_is_refused(loop, tmp_path):
+    (tmp_path / "counter.json").write_text("{}")  # counters kept from an earlier run: no start-time floor
     ch = Channel(loop, verifier(tmp_path, max_age=60))
     now = int(time.time() * 1000)
     assert ch.send(sign(KEY, write(50), 1, ts=now - 120_000))["refused"] == "stale"
@@ -181,7 +182,7 @@ def test_the_signature_is_not_passed_to_the_handler(loop, tmp_path):
 def test_main_takes_the_key_from_the_environment(monkeypatch, tmp_path):
     """The key arrives with the broker password at enrolment (WINDROW_COMMAND_KEY), and unsigned commands are
     refused unless explicitly allowed."""
-    import windrow.api as api
+    from windrow import api
 
     seen = {}
     monkeypatch.chdir(tmp_path)
@@ -194,4 +195,114 @@ def test_main_takes_the_key_from_the_environment(monkeypatch, tmp_path):
     api.main()
     args = seen["args"]
     assert args.command_key == KEY and args.allow_unsigned_commands is False
-    assert args.command_state_file == "windrow-command-counter.json"
+    assert args.command_state_file == "windrow-command-counter.json" and args.command_max_skew == 30.0
+
+
+# --- review of the signed-command change
+
+def test_without_a_counter_file_a_command_signed_before_start_is_refused(loop, tmp_path):
+    """A lost counter file (new container, wiped directory) must not let a captured command run again inside the
+    time window."""
+    signed = sign(KEY, write(65), 5)
+    first = Channel(loop, verifier(tmp_path))
+    assert first.send(signed)["ok"] is True
+    (tmp_path / "counter.json").unlink()
+    time.sleep(0.01)
+    again = Channel(loop, verifier(tmp_path))
+    assert again.send(signed)["refused"] == "replayed"
+    assert again.send(sign(KEY, write(66), 1))["ok"] is True  # signed after the start: runs, counters begin anew
+    assert again.manager.writes == [("fbf/site-a/ahu-1/zone-sp", 66, 8)]
+
+
+@pytest.mark.parametrize("text", ['{"ck_00000001": 3', '["ck_00000001"]', '{"ck_00000001": "3"}', ""])
+def test_a_corrupt_counter_file_is_set_aside_and_commands_are_refused_until_an_operator_clears_it(
+        loop, tmp_path, capsys, text):
+    """Fail safe, never a crash loop: the bad file is moved aside and logged, Windrow starts, and every command is
+    refused (bad_state) until the .corrupt-* file is deleted. A restart doesn't clear it; deleting it does."""
+    state = tmp_path / "counter.json"
+    state.write_text(text)
+    ch = Channel(loop, verifier(tmp_path))  # starts: no exception
+    aside = sorted(tmp_path.glob("counter.json.corrupt-*"))
+    assert len(aside) == 1 and aside[0].read_text() == text and not state.exists()
+    out = capsys.readouterr().out
+    assert "unreadable" in out and aside[0].name in out
+    assert ch.send(sign(KEY, write(65), 10))["refused"] == "bad_state"
+    assert ch.send(write(65))["refused"] == "bad_state"
+    restarted = Channel(loop, verifier(tmp_path))  # still set aside: still refusing
+    assert restarted.send(sign(KEY, write(65), 11))["refused"] == "bad_state"
+    assert ch.manager.writes == [] == restarted.manager.writes and ch.verifier.refused["bad_state"] == 2
+    old = sign(KEY, write(64), 12)  # signed before the operator clears it
+    aside[0].unlink()  # the operator has looked at it
+    time.sleep(0.01)
+    assert ch.send(old)["refused"] == "replayed"  # counters were lost: nothing signed before the clear runs
+    assert ch.send(sign(KEY, write(66), 13))["ok"] is True
+    assert ch.manager.writes == [("fbf/site-a/ahu-1/zone-sp", 66, 8)]
+
+
+def test_restarting_with_a_new_key_invalidates_the_old_one_at_the_device(loop, tmp_path):
+    """Revocation at the device (i): Baler's rotation changes only what Baler signs with. Restarted with the new
+    WINDROW_COMMAND_KEY, the device refuses the old key's commands, however fresh their counter and time."""
+    new = "ck_00000002." + base64.urlsafe_b64encode(bytes(range(32, 64))).decode().rstrip("=")
+    before = Channel(loop, verifier(tmp_path))
+    assert before.send(sign(KEY, write(65), 3))["ok"] is True
+    after = Channel(loop, verifier(tmp_path, key=new))  # the same counter file: a restart
+    assert after.send(sign(KEY, write(50), 10**13))["refused"] == "bad_mac"
+    assert after.send(sign(new, write(66), 1))["ok"] is True
+    assert after.manager.writes == [("fbf/site-a/ahu-1/zone-sp", 66, 8)]
+
+
+@pytest.mark.parametrize("value", ["revoked", "REVOKED", "none", "-", "", "not-a-key"])
+def test_a_device_can_revoke_its_key_without_a_replacement(loop, tmp_path, monkeypatch, value):
+    """Revocation at the device (ii): WINDROW_COMMAND_KEY=revoked (or empty, or unreadable) refuses everything as
+    no_key; a malformed key refuses rather than stopping the process."""
+    from windrow import api
+    from windrow.command_auth import Verifier
+
+    seen = {}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WINDROW_COMMAND_KEY", value)
+    monkeypatch.delenv("WINDROW_ALLOW_UNSIGNED_COMMANDS", raising=False)
+    monkeypatch.setattr(api.tracing, "init_tracing", lambda name: None)
+    monkeypatch.setattr(api.asyncio, "run", lambda coro: (seen.setdefault("args", coro.cr_frame.f_locals["args"]),
+                                                          coro.close()))
+    monkeypatch.setattr("sys.argv", ["windrow", "--site-id", SITE, "--instance-id", INST])
+    api.main()
+    assert seen["args"].command_key == value
+    ch = Channel(loop, Verifier(seen["args"].command_key, str(tmp_path / "c.json"), SITE, INST))
+    assert ch.verifier.kid is None
+    assert ch.send(sign(KEY, write(50), 10**13))["refused"] == "no_key"
+    assert ch.send(write(50))["refused"] == "no_key"
+    assert ch.manager.writes == []
+
+
+def test_the_counter_and_its_directory_are_synced(loop, tmp_path, monkeypatch):
+    import os
+    import stat
+
+    from windrow import command_auth
+
+    synced = []
+    real = os.fsync
+    monkeypatch.setattr(command_auth.os, "fsync",
+                        lambda fd: (synced.append(stat.S_ISDIR(os.fstat(fd).st_mode)), real(fd))[1])
+    ch = Channel(loop, verifier(tmp_path))
+    assert ch.send(sign(KEY, write(65), 1))["ok"] is True
+    assert synced == [False, True]  # the file, then the directory holding its new name
+
+
+def test_max_skew_is_an_option(loop, tmp_path, monkeypatch):
+    from windrow import api
+    from windrow.command_auth import Verifier
+
+    seen = {}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(api.tracing, "init_tracing", lambda name: None)
+    monkeypatch.setattr(api.asyncio, "run", lambda coro: (seen.setdefault("args", coro.cr_frame.f_locals["args"]),
+                                                          coro.close()))
+    monkeypatch.setattr("sys.argv", ["windrow", "--site-id", SITE, "--instance-id", INST, "--command-key", KEY,
+                                     "--command-max-skew", "5", "--command-state-file", str(tmp_path / "c.json")])
+    api.main()
+    ch = Channel(loop, Verifier.from_args(seen["args"], SITE, INST))
+    now = int(time.time() * 1000)
+    assert ch.send(sign(KEY, write(50), 1, ts=now + 10_000))["refused"] == "stale"  # within the default 30 s
+    assert ch.send(sign(KEY, write(51), 2, ts=now + 2_000))["ok"] is True

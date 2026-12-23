@@ -39,7 +39,7 @@ from datetime import time as dtime
 
 import openhay as oh
 
-from windrow import legacy, mqtt_sink, tracing
+from windrow import command_auth, legacy, mqtt_sink, tracing
 
 tracer = tracing.get_tracer(__name__)
 
@@ -153,8 +153,11 @@ def read_all(client, filter: str) -> list[dict]:
 
 class HaystackSource:
     def __init__(self, client: oh.Client, mqtt_client, source_id: str, filter: str = "point",
-                 site_id: str | None = None, instance_id: str | None = None):
+                 site_id: str | None = None, instance_id: str | None = None, verifier=None):
         self.client = client
+        # windrow.command_auth.Verifier: a command runs only if it verifies under this instance's key. None refuses every
+        # command (no_key), as main() would with no key
+        self.verifier = verifier
         self.mqtt = mqtt_client
         self.source_id = slug(source_id)
         self.filter = filter
@@ -296,8 +299,24 @@ class HaystackSource:
         try:
             payload = json.loads(msg.payload.decode("utf-8"))
             action = payload["action"]
-        except (ValueError, KeyError, UnicodeDecodeError) as exc:
+            if not isinstance(payload, dict):
+                raise ValueError("command must be a JSON object")  # noqa: TRY004 - handled just below
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError) as exc:
             print(f"malformed command on {msg.topic}: {exc!r}")
+            return
+        if msg.topic == f"cmd/{self.site_id}/{self.instance_id}/result":
+            return  # our own answers, echoed back
+        verifier = getattr(self, "verifier", None)
+        refused = verifier.check(msg.topic, payload) if verifier is not None else "no_key"
+        if refused is not None:
+            if verifier is None:
+                print(f"command refused (no_key) on {msg.topic}: action {action!r}")
+            out = {"ok": False, "error": f"refused: {refused} (windrow.command_auth)", "refused": refused,
+                   "action": action}
+            for k in ("id", "request_id"):
+                if payload.get(k) is not None:
+                    out[k] = payload[k]
+            client.publish(f"cmd/{self.site_id}/{self.instance_id}/result", json.dumps(out), qos=1)
             return
         try:
             if action != "point_write":
@@ -307,8 +326,9 @@ class HaystackSource:
         except Exception as exc:  # noqa: BLE001 - one bad command must not crash the mqtt thread
             outcome = {"ok": False, "error": str(exc)}
         outcome["action"] = action
-        if payload.get("id") is not None:
-            outcome["id"] = payload["id"]
+        for k in ("id", "request_id"):
+            if payload.get(k) is not None:
+                outcome[k] = payload[k]
         client.publish(f"cmd/{self.site_id}/{self.instance_id}/result", json.dumps(outcome), qos=1)
 
 
@@ -330,6 +350,7 @@ def main() -> None:
     p.add_argument("--mqtt-password", default=None)
     p.add_argument("--site-id", default=legacy.env("WINDROW_SITE_ID"))
     p.add_argument("--instance-id", default=legacy.env("WINDROW_INSTANCE_ID"))
+    command_auth.add_args(p, state_file="windrow-haystack-command-counter.json")
     args = p.parse_args()
 
     tracing.init_tracing("windrow-haystack-source")
@@ -351,7 +372,11 @@ def main() -> None:
         username=args.mqtt_username, password=args.mqtt_password,
         on_connect_extra=_resubscribe if command_topic else None,
     )
-    source = HaystackSource(client, mqtt_client, args.source_id, args.filter, args.site_id, instance if args.site_id else None)
+    verifier = command_auth.Verifier.from_args(args, args.site_id, instance) if args.site_id else None
+    if verifier is not None and verifier.kid is None and not args.allow_unsigned_commands:
+        print("haystack_source: no command key (WINDROW_COMMAND_KEY): every command will be refused")
+    source = HaystackSource(client, mqtt_client, args.source_id, args.filter, args.site_id,
+                            instance if args.site_id else None, verifier=verifier)
     if command_topic:
         mqtt_client.message_callback_add(command_topic, source.on_command)
 
