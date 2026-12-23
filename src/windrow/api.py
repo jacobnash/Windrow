@@ -36,6 +36,7 @@ from windrow import (
     announce,
     bacnet_alarms,
     bacnet_network,
+    command_auth,
     connection_store,
     credentials,
     legacy,
@@ -743,7 +744,7 @@ TARGETED_ACTIONS = {
 # dispatch for every action (Baler#140), except where one is a parameter:
 # a targeted action's `id` names its device/connection/job, and point_write
 # refuses a command that arrives after its `expires_at`.
-ENVELOPE_FIELDS = ("action", "id", "request_id", "expires_at")
+ENVELOPE_FIELDS = ("action", "id", "request_id", "expires_at", "sig")  # sig: windrow.command_auth
 ENVELOPE_PARAMS = {"point_write": {"expires_at"}, "write_schedule": {"expires_at"}, "write_calendar": {"expires_at"}}
 
 
@@ -763,6 +764,7 @@ def _make_on_command(
     device_registry: DeviceRegistry | None = None,
     jobs: JobRunner | None = None,
     announce_registry=None,
+    verifier=None,
 ):
     """multi-site.mdx's command channel: a {"action": ..., ...} message on
     cmd/{site_id}/{instance_id}/# dispatches to the same handler its own
@@ -775,6 +777,10 @@ def _make_on_command(
     (MQTT 3.1.1 echoes a client's own publishes back to it), so those are
     skipped - otherwise every result, carrying its `action`, would be
     dispatched again as a new command, forever.
+
+    `verifier` (windrow.command_auth.Verifier): every command must be signed by
+    Baler with this instance's key; one that isn't, or is replayed or stale, is
+    refused before anything runs. main() always passes one.
     """
     if jobs is None:
         jobs = JobRunner(manager, modbus_manager, device_registry)
@@ -827,6 +833,15 @@ def _make_on_command(
                 return
             action = payload.get("action")
             span.set_attribute("action", str(action))
+            refused = verifier.check(msg.topic, payload) if verifier is not None else None
+            if refused is not None:
+                span.set_attribute("refused", refused)
+                out = {"ok": False, "error": f"refused: {refused} (windrow.command_auth)", "refused": refused,
+                       "action": action}
+                if payload.get("request_id") is not None:
+                    out["request_id"] = payload.get("request_id")
+                client.publish(result_topic, json.dumps(out), qos=1)
+                return
             # `request_id` is the caller's correlation id, echoed on the
             # result so concurrent callers can tell their outcomes apart.
             # Older callers (Baler's point writes before it) correlate on
@@ -1058,17 +1073,27 @@ async def async_main(args) -> None:
     started_at = _now_iso()
     networks = node_networks(getattr(args, "address", None), args.modbus_scan_cidr)
 
+    verifier = command_auth.Verifier(
+        args.command_key, args.command_state_file, args.site_id or "", args.instance_id,
+        max_age=args.command_max_age, allow_unsigned=args.allow_unsigned_commands,
+    ) if command_topic else None
+    if verifier is not None and verifier.kid is None and not args.allow_unsigned_commands:
+        print("no command key (WINDROW_COMMAND_KEY): every command on the command channel will be refused")
+
     def status_fn() -> dict:
-        return build_status(
+        status = build_status(
             args.site_id, args.instance_id, started_at, manager, modbus_manager, device_registry, networks,
             announce_registry=announce_registry,
         )
+        if verifier is not None:  # refusals by reason (windrow.command_auth), never the key
+            status["commands_refused"] = dict(verifier.refused)
+        return status
 
     if command_topic:
         mqtt_client.message_callback_add(
             command_topic,
             _make_on_command(manager, loop, args.site_id, args.instance_id, modbus_manager, device_registry, jobs,
-                             announce_registry),
+                             announce_registry, verifier=verifier),
         )
         heartbeat_task = loop.create_task(run_status_heartbeat(
             mqtt_client,
@@ -1167,6 +1192,21 @@ def main() -> None:
     parser.add_argument("--announce-state-file", default="windrow-announced.json")
     parser.add_argument("--resolve-interval", type=float, default=300.0,
                         help="seconds between re-resolving connections' device_name by announcement or DNS")
+    parser.add_argument(
+        "--command-key", default=os.environ.get("WINDROW_COMMAND_KEY"),
+        help="the key Baler signs this instance's commands with, <kid>.<base64url key>, given at enrolment "
+        "(windrow.command_auth). Prefer the WINDROW_COMMAND_KEY environment variable: arguments show in ps",
+    )
+    parser.add_argument("--command-state-file", default="windrow-command-counter.json",
+                        help="the highest command counter accepted, so a replay is refused across restarts")
+    parser.add_argument("--command-max-age", type=float, default=60.0,
+                        help="seconds a signed command stays valid (older ones are refused as stale)")
+    parser.add_argument(
+        "--allow-unsigned-commands", action="store_true",
+        default=os.environ.get("WINDROW_ALLOW_UNSIGNED_COMMANDS", "") in ("1", "true", "yes"),
+        help="accept commands without a valid signature. Only for a sender that can't sign yet: anyone who "
+        "can publish on the command topic can then write points",
+    )
     bacnet_network.add_network_args(parser)
     args = parser.parse_args()
     for attr in ("state_file", "modbus_state_file", "devices_state_file"):

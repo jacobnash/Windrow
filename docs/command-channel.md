@@ -28,6 +28,54 @@ python -m windrow.api --address 192.168.128.63/24:47820 --mqtt-host localhost \
   baler's `mosquitto/acl`. **The username must equal `--site-id`**
   for that scoping to actually restrict anything.
 
+## Signed commands
+
+Every command must be signed by Baler with this instance's key
+(`windrow.command_auth`; Baler's `baler.command_sign`). The broker's ACL is
+not enough on its own: an embedded broker has delivered a client's last will
+without checking it, and a site's own device account may publish on its
+command topic anyway.
+
+- `WINDROW_COMMAND_KEY` (or `--command-key`, which shows in `ps`): the key, as
+  `<kid>.<base64url key>`. Baler issues it once, when the device account is
+  enrolled with its instance id (`POST /auth/users {..., "role": "device",
+  "instance": ...}`), or later with `POST /writes/keys {site, instance}`
+  (rotation: the old key stops at once). Put it next to `MQTT_USERNAME` and
+  `MQTT_PASSWORD` (for a Pi, in `/etc/windrow/edge.env`). The Windrow that
+  single-node Baler runs itself gets it automatically.
+- `--command-state-file` (default `windrow-command-counter.json`): the highest
+  counter accepted per key id, written before the command runs. A replay
+  stays refused across restarts.
+- `--command-max-age` (default 60 s): older commands are refused as stale, as
+  are commands signed more than 30 s in the future. Keep the clock on NTP.
+- `--allow-unsigned-commands` (`WINDROW_ALLOW_UNSIGNED_COMMANDS=1`): accept
+  commands without a valid signature. Only for a sender that can't sign yet.
+  With it on, anyone who can publish on the topic can write points.
+
+A signed command is the usual JSON plus
+`"sig": {"v": 1, "kid": ..., "ctr": <int>, "ts": <ms since epoch>, "mac": <hex>}`.
+
+`mac` is HMAC-SHA256 under the key of these lines, joined by `\n`:
+`baler-cmd-v1`, the topic, the site, the instance, the action, the key id,
+`ctr`, `ts`, then the command without `sig` as JSON (sorted keys, separators
+`,` and `:`, ASCII only). It is compared in constant time.
+
+A refused command runs nothing. Windrow answers it on `.../result` with
+`{"ok": false, "refused": <reason>, ...}`. The reasons:
+
+- `unsigned`: the command has no `sig`.
+- `bad_mac`: the MAC is wrong, or the key id is someone else's.
+- `replayed`: the counter is not above the last one accepted.
+- `stale`: the command is outside the time window.
+- `no_key`: this Windrow has no key.
+
+Each refusal is counted by reason in the status heartbeat
+(`commands_refused`) and logged with the topic, action, key id and counter,
+never the key.
+
+The `mosquitto_pub` examples below show the command bodies. Without a
+signature, Windrow refuses them unless `--allow-unsigned-commands` is set.
+
 ## Sending a command
 
 Publish a JSON `{"action": ..., ...}` message to
