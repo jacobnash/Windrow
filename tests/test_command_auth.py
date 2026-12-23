@@ -72,6 +72,11 @@ def verifier(tmp_path, key=KEY, **kw):
     return Verifier(key, str(tmp_path / "counter.json"), SITE, INST, **kw)
 
 
+def end(ver):
+    """The process holding `ver` ends: its counter file is free for the next one."""
+    getattr(ver, "close", lambda: None)()
+
+
 class Channel:
     def __init__(self, loop, ver):
         self.manager, self.client, self.verifier = FakeManager(), FakeMqttClient(), ver
@@ -117,6 +122,7 @@ def test_a_replayed_command_is_refused_also_after_a_restart(loop, tmp_path):
     assert ch.send(signed)["ok"] is True
     assert ch.send(signed)["refused"] == "replayed"
     assert ch.send(sign(KEY, write(64), 4))["refused"] == "replayed"  # a lower counter, freshly signed
+    end(ch.verifier)  # the process ends
     again = Channel(loop, verifier(tmp_path))  # restarted: the counter is on disk
     assert again.send(signed)["refused"] == "replayed"
     assert ch.manager.writes == [("fbf/site-a/ahu-1/zone-sp", 65, 8)] and again.manager.writes == []
@@ -160,6 +166,7 @@ def test_without_a_key_everything_is_refused_unless_unsigned_is_allowed(loop, tm
     assert ch.send(write(50))["refused"] == "no_key"
     assert ch.send(sign(KEY, write(50), 1))["refused"] == "no_key"
     assert ch.manager.writes == []
+    end(ch.verifier)
     open_ch = Channel(loop, verifier(tmp_path, key=None, allow_unsigned=True))
     assert open_ch.send(write(52))["ok"] is True
 
@@ -208,6 +215,7 @@ def test_without_a_counter_file_a_command_signed_before_start_is_refused(loop, t
     assert first.send(signed)["ok"] is True
     (tmp_path / "counter.json").unlink()
     time.sleep(0.01)
+    end(first.verifier)
     again = Channel(loop, verifier(tmp_path))
     assert again.send(signed)["refused"] == "replayed"
     assert again.send(sign(KEY, write(66), 1))["ok"] is True  # signed after the start: runs, counters begin anew
@@ -228,8 +236,10 @@ def test_a_corrupt_counter_file_is_set_aside_and_commands_are_refused_until_an_o
     assert "unreadable" in out and aside[0].name in out
     assert ch.send(sign(KEY, write(65), 10))["refused"] == "bad_state"
     assert ch.send(write(65))["refused"] == "bad_state"
+    end(ch.verifier)
     restarted = Channel(loop, verifier(tmp_path))  # still set aside: still refusing
     assert restarted.send(sign(KEY, write(65), 11))["refused"] == "bad_state"
+    end(restarted.verifier)
     assert ch.manager.writes == [] == restarted.manager.writes and ch.verifier.refused["bad_state"] == 2
     old = sign(KEY, write(64), 12)  # signed before the operator clears it
     aside[0].unlink()  # the operator has looked at it
@@ -245,6 +255,7 @@ def test_restarting_with_a_new_key_invalidates_the_old_one_at_the_device(loop, t
     new = "ck_00000002." + base64.urlsafe_b64encode(bytes(range(32, 64))).decode().rstrip("=")
     before = Channel(loop, verifier(tmp_path))
     assert before.send(sign(KEY, write(65), 3))["ok"] is True
+    end(before.verifier)
     after = Channel(loop, verifier(tmp_path, key=new))  # the same counter file: a restart
     assert after.send(sign(KEY, write(50), 10**13))["refused"] == "bad_mac"
     assert after.send(sign(new, write(66), 1))["ok"] is True
@@ -306,3 +317,83 @@ def test_max_skew_is_an_option(loop, tmp_path, monkeypatch):
     now = int(time.time() * 1000)
     assert ch.send(sign(KEY, write(50), 1, ts=now + 10_000))["refused"] == "stale"  # within the default 30 s
     assert ch.send(sign(KEY, write(51), 2, ts=now + 2_000))["ok"] is True
+
+
+# --- the opt-out is loud and visible
+
+def test_allowing_unsigned_commands_warns_at_start_and_only_then(tmp_path, capsys):
+    end(verifier(tmp_path))
+    assert "WARNING" not in capsys.readouterr().out
+    end(verifier(tmp_path, allow_unsigned=True))
+    out = capsys.readouterr().out
+    assert "WARNING: --allow-unsigned-commands is ON" in out and "corrupt-state quarantine" in out
+    assert f"cmd/{SITE}/{INST}/#" in out and KEY.partition(".")[2] not in out
+
+
+def test_the_status_says_whether_unsigned_commands_are_allowed(loop, tmp_path):
+    ch = Channel(loop, verifier(tmp_path))
+    ch.send(write(50))
+    assert ch.verifier.status() == {"commands_refused": {**dict.fromkeys(ch.verifier.refused, 0), "unsigned": 1},
+                                    "allowUnsigned": False}
+    end(ch.verifier)
+    assert verifier(tmp_path, allow_unsigned=True).status()["allowUnsigned"] is True
+
+
+# --- the counter file's remaining edges (re-review)
+
+def test_a_corrupt_file_that_cannot_be_set_aside_still_refuses_signed_commands(loop, tmp_path, monkeypatch, capsys):
+    from windrow import command_auth
+
+    (tmp_path / "counter.json").write_text("{broken")
+
+    def cannot(*a):
+        raise OSError("read-only file system")
+    monkeypatch.setattr(command_auth.os, "replace", cannot)
+    ch = Channel(loop, verifier(tmp_path))
+    monkeypatch.undo()
+    assert ch.send(sign(KEY, write(65), 1)).get("refused") == "bad_state"
+    assert ch.manager.writes == []
+    assert "could not be set aside" in capsys.readouterr().out
+
+
+def test_a_counter_file_in_a_missing_directory_is_made_not_a_crash(loop, tmp_path):
+    from windrow.command_auth import Verifier
+
+    ch = Channel(loop, Verifier(KEY, str(tmp_path / "nope" / "deeper" / "c.json"), SITE, INST))
+    assert ch.send(sign(KEY, write(65), 1))["ok"] is True
+    assert (tmp_path / "nope" / "deeper" / "c.json").exists()
+
+
+def test_a_directory_that_cannot_be_made_refuses_everything_not_a_crash(loop, tmp_path, capsys):
+    from windrow.command_auth import Verifier
+
+    (tmp_path / "file").write_text("")  # a file where the directory should be
+    ch = Channel(loop, Verifier(KEY, str(tmp_path / "file" / "c.json"), SITE, INST))
+    assert "can't use" in capsys.readouterr().out
+    assert ch.send(sign(KEY, write(65), 1))["refused"] == "bad_state"
+
+
+def test_two_processes_on_one_counter_file_are_refused(loop, tmp_path, capsys):
+    """windrow.api and windrow.haystack_source sharing --command-state-file would accept each other's replays:
+    the second refuses everything (bad_state) and says why."""
+    first = Channel(loop, verifier(tmp_path))
+    second = Channel(loop, verifier(tmp_path))
+    assert "in use by another process" in capsys.readouterr().out
+    assert second.send(sign(KEY, write(65), 1))["refused"] == "bad_state"
+    assert first.send(sign(KEY, write(66), 2))["ok"] is True
+
+
+def test_a_second_process_on_the_same_counter_file_is_refused(tmp_path):
+    import subprocess
+    import sys
+
+    first = verifier(tmp_path)  # this process holds it
+    code = ("import sys; from windrow.command_auth import Verifier; "
+            "v = Verifier(sys.argv[1], sys.argv[2], 'site-a', 'w1'); print('STATE', v.state_error)")
+    out = subprocess.run([sys.executable, "-c", code, KEY, str(tmp_path / "counter.json")], capture_output=True,
+                         text=True, check=True, timeout=60).stdout
+    assert "in use by another process" in out and "STATE None" not in out
+    end(first)
+    out = subprocess.run([sys.executable, "-c", code, KEY, str(tmp_path / "counter.json")], capture_output=True,
+                         text=True, check=True, timeout=60).stdout
+    assert "STATE None" in out  # free once the first lets go

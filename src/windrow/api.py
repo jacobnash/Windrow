@@ -1083,7 +1083,7 @@ async def async_main(args) -> None:
             announce_registry=announce_registry,
         )
         if verifier is not None:  # refusals by reason (windrow.command_auth), never the key
-            status["commands_refused"] = dict(verifier.refused)
+            status.update(verifier.status())
         return status
 
     if command_topic:

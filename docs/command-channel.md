@@ -50,15 +50,26 @@ command topic anyway.
 - `--command-state-file` (default `windrow-command-counter.json`): the highest
   counter accepted per key id. It is written before the command runs, then
   fsynced, renamed into place, and its directory fsynced. A replay stays
-  refused across restarts. If the file is missing at start (first start, new
+  refused across restarts. Its directory is created if missing. Each process
+  needs its own file: `windrow.api` and `windrow.haystack_source` must not
+  share one. Windrow holds an exclusive lock on `<file>.lock` for the life of
+  the process. If another process holds that lock, this one refuses every
+  command (`bad_state`) and logs that the file is in use. If the file is missing at start (first start, new
   container, wiped directory), a command signed before the process started
   is refused as `replayed`.
 - `--command-max-age` (default 60 s): older commands are refused as stale.
 - `--command-max-skew` (default 30 s): commands signed further than this in
   the future are refused as stale. Keep the clock on NTP.
 - `--allow-unsigned-commands` (`WINDROW_ALLOW_UNSIGNED_COMMANDS=1`): accept
-  commands without a valid signature. Only for a sender that can't sign yet.
-  With it on, anyone who can publish on the topic can write points.
+  commands that carry no signature. It is off by default. Turning it on must
+  be an explicit configuration choice. For unsigned commands it disables
+  both signature verification **and** the `bad_state` quarantine: an
+  unsigned command runs even while a corrupt counter file is set aside or
+  the counter file can't be used. Anyone who can publish on the topic can
+  then write points. Signed commands are still checked in full. With it on,
+  Windrow logs a `WARNING: --allow-unsigned-commands is ON ...` line at
+  start, and its status heartbeat carries `"allowUnsigned": true`. Without
+  it, the heartbeat carries `"allowUnsigned": false`.
 
 A signed command is the usual JSON plus
 `"sig": {"v": 1, "kid": ..., "ctr": <int>, "ts": <ms since epoch>, "mac": <hex>}`.
@@ -76,7 +87,13 @@ A refused command runs nothing. Windrow answers it on `.../result` with
 - `replayed`: the counter is not above the last one accepted.
 - `stale`: the command is outside the time window.
 - `no_key`: this Windrow has no key (none given, `revoked`, or unreadable).
-- `bad_state`: the counter file was unreadable. See below.
+- `bad_state`: the counter file is unusable, for one of these reasons:
+  - it was corrupt and is set aside (see below);
+  - it was corrupt and could not be set aside;
+  - its directory can't be created;
+  - another process holds its lock.
+
+  The last three clear only when the cause is fixed and Windrow restarted.
 
 **A corrupt counter file.** It is moved aside as
 `<file>.corrupt-<unix time>` and logged. Windrow keeps running: it does not

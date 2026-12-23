@@ -45,6 +45,7 @@ never the key.
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import hmac
 import json
@@ -97,7 +98,10 @@ class Verifier:
         self._lock = threading.Lock()
         self._last: dict[str, int] = {}
         self.state_error: str | None = None  # a counter file was unreadable: refuse everything (fail closed)
+        self._stuck: str | None = None  # bad_state that only fixing it and restarting clears
         self.floor_ms: int | None = None  # no counter file at start: nothing signed before now runs
+        self._lock_fd: int | None = None
+        self._claim()
         try:
             with open(state_file) as f:
                 got = json.load(f)
@@ -110,17 +114,69 @@ class Verifier:
             aside = f"{state_file}.corrupt-{int(self.clock())}"
             try:
                 os.replace(state_file, aside)
+                print(f"command counter file {state_file} unreadable ({exc}); set aside as {aside}. Every command "
+                      f"is refused (bad_state) until an operator checks it and deletes {state_file}.corrupt-*")
             except OSError as move:
-                aside = f"(could not move it aside: {move})"
-            print(f"command counter file {state_file} unreadable ({exc}); set aside as {aside}. Every command is "
-                  f"refused (bad_state) until an operator checks it and deletes {state_file}.corrupt-*")
+                self._fail(f"{state_file} unreadable ({exc}) and could not be set aside ({move}): fix or remove it, "
+                           "then restart")
             self.floor_ms = int(self.clock() * 1000)
         self._set_aside()
+        if allow_unsigned:
+            print(f"WARNING: --allow-unsigned-commands is ON: command signatures AND the corrupt-state quarantine "
+                  f"are bypassed for unsigned commands; anyone who can publish on cmd/{site}/{instance}/# can write "
+                  f"points")
+
+    def status(self) -> dict:
+        """What the status heartbeat carries: refusals by reason, and whether unsigned commands are let through.
+        Never the key."""
+        with self._lock:
+            return {"commands_refused": dict(self.refused), "allowUnsigned": bool(self.allow_unsigned)}
+
+    def _fail(self, why: str) -> None:
+        """bad_state until fixed and restarted, logged; never an exception (that would crash-loop the device)."""
+        self._stuck = self.state_error = why
+        print(f"command counter: {why}. Every command is refused (bad_state)")
+
+    def _claim(self) -> None:
+        """The counter file's directory exists (made if it can be), and this process alone uses the file: a second
+        process on the same file (windrow.api and windrow.haystack_source, say) would accept each other's
+        replays. Either problem: bad_state, logged."""
+        directory = os.path.dirname(os.path.abspath(self.state_file))
+        try:
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+            fd = os.open(f"{self.state_file}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as exc:
+            self._fail(f"can't use {self.state_file} ({exc})")
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            self._fail(f"{self.state_file} is in use by another process: give each one its own --command-state-file")
+            return
+        self._lock_fd = fd
+
+    def close(self) -> None:
+        """Let go of the counter file (another Verifier may then use it)."""
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
+    def __del__(self):
+        self.close()
 
     def _set_aside(self) -> bool:
-        """A corrupt counter file set aside (now or before a restart) and not yet cleared by an operator."""
+        """A corrupt counter file set aside (now or before a restart) and not yet cleared by an operator, or a
+        problem only a restart clears."""
+        if self._stuck is not None:
+            self.state_error = self._stuck
+            return True
         directory, base = os.path.split(os.path.abspath(self.state_file))
-        found = sorted(n for n in os.listdir(directory) if n.startswith(base + ".corrupt-"))
+        try:
+            found = sorted(n for n in os.listdir(directory) if n.startswith(base + ".corrupt-"))
+        except OSError as exc:
+            self.state_error = f"can't list {directory} ({exc})"
+            return True
         if found:
             self.state_error = f"corrupt counter file set aside: {', '.join(found)}"
         elif self.state_error is not None:  # cleared: counters start again, nothing signed before now runs
