@@ -397,3 +397,31 @@ def test_a_second_process_on_the_same_counter_file_is_refused(tmp_path):
     out = subprocess.run([sys.executable, "-c", code, KEY, str(tmp_path / "counter.json")], capture_output=True,
                          text=True, check=True, timeout=60).stdout
     assert "STATE None" in out  # free once the first lets go
+
+
+# --- review of 20d650a
+
+@pytest.mark.parametrize("key", [None, "revoked", "not-a-key"])
+def test_under_the_opt_out_a_signed_command_without_a_key_to_check_it_is_refused(loop, tmp_path, key):
+    """The opt-out lets a command with no `sig` run; a `sig` this Windrow can't verify (no key, revoked,
+    unreadable) is refused, forged or not."""
+    ch = Channel(loop, verifier(tmp_path, key=key, allow_unsigned=True))
+    forged = {**write(50), "sig": {"v": 1, "kid": "ck_00000001", "ctr": 1, "ts": int(time.time() * 1000),
+                                   "mac": "0" * 64}}
+    assert ch.send(forged)["refused"] == "no_key"
+    assert ch.send(sign(KEY, write(51), 2))["refused"] == "no_key"
+    assert ch.manager.writes == []
+    assert ch.send(write(52))["ok"] is True  # no sig at all: what the opt-out allows
+    assert ch.manager.writes == [("fbf/site-a/ahu-1/zone-sp", 52, 8)]
+
+
+def test_a_process_without_the_lock_leaves_the_counter_file_alone(loop, tmp_path):
+    """Only the lock holder reads the counter file or sets it aside: a second process must not move the first
+    one's file away (here a corrupt one, which the holder has not read yet)."""
+    state = tmp_path / "counter.json"
+    first = verifier(tmp_path)
+    state.write_text("{broken")  # as the holder last saw it, or mid-repair by an operator
+    second = Channel(loop, verifier(tmp_path))
+    assert state.read_text() == "{broken" and not list(tmp_path.glob("counter.json.corrupt-*"))
+    assert second.send(sign(KEY, write(65), 1))["refused"] == "bad_state"
+    end(first)

@@ -101,25 +101,25 @@ class Verifier:
         self._stuck: str | None = None  # bad_state that only fixing it and restarting clears
         self.floor_ms: int | None = None  # no counter file at start: nothing signed before now runs
         self._lock_fd: int | None = None
-        self._claim()
-        try:
-            with open(state_file) as f:
-                got = json.load(f)
-            if not isinstance(got, dict) or not all(type(v) is int for v in got.values()):
-                raise ValueError("not a map of key id to counter")  # handled just below
-            self._last = {str(k): v for k, v in got.items()}
-        except FileNotFoundError:
-            self.floor_ms = int(self.clock() * 1000)
-        except (OSError, ValueError) as exc:
-            aside = f"{state_file}.corrupt-{int(self.clock())}"
+        if self._claim():  # only the process holding the lock reads (or sets aside) the counter file
             try:
-                os.replace(state_file, aside)
-                print(f"command counter file {state_file} unreadable ({exc}); set aside as {aside}. Every command "
-                      f"is refused (bad_state) until an operator checks it and deletes {state_file}.corrupt-*")
-            except OSError as move:
-                self._fail(f"{state_file} unreadable ({exc}) and could not be set aside ({move}): fix or remove it, "
-                           "then restart")
-            self.floor_ms = int(self.clock() * 1000)
+                with open(state_file) as f:
+                    got = json.load(f)
+                if not isinstance(got, dict) or not all(type(v) is int for v in got.values()):
+                    raise ValueError("not a map of key id to counter")  # handled just below
+                self._last = {str(k): v for k, v in got.items()}
+            except FileNotFoundError:
+                self.floor_ms = int(self.clock() * 1000)
+            except (OSError, ValueError) as exc:
+                aside = f"{state_file}.corrupt-{int(self.clock())}"
+                try:
+                    os.replace(state_file, aside)
+                    print(f"command counter file {state_file} unreadable ({exc}); set aside as {aside}. Every command "
+                          f"is refused (bad_state) until an operator checks it and deletes {state_file}.corrupt-*")
+                except OSError as move:
+                    self._fail(f"{state_file} unreadable ({exc}) and could not be set aside ({move}): fix or remove it, "
+                               "then restart")
+                self.floor_ms = int(self.clock() * 1000)
         self._set_aside()
         if allow_unsigned:
             print(f"WARNING: --allow-unsigned-commands is ON: command signatures AND the corrupt-state quarantine "
@@ -137,7 +137,7 @@ class Verifier:
         self._stuck = self.state_error = why
         print(f"command counter: {why}. Every command is refused (bad_state)")
 
-    def _claim(self) -> None:
+    def _claim(self) -> bool:
         """The counter file's directory exists (made if it can be), and this process alone uses the file: a second
         process on the same file (windrow.api and windrow.haystack_source, say) would accept each other's
         replays. Either problem: bad_state, logged."""
@@ -147,14 +147,15 @@ class Verifier:
             fd = os.open(f"{self.state_file}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         except OSError as exc:
             self._fail(f"can't use {self.state_file} ({exc})")
-            return
+            return False
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             os.close(fd)
             self._fail(f"{self.state_file} is in use by another process: give each one its own --command-state-file")
-            return
+            return False
         self._lock_fd = fd
+        return True
 
     def close(self) -> None:
         """Let go of the counter file (another Verifier may then use it)."""
@@ -207,8 +208,8 @@ class Verifier:
             return "bad_state"
         if sig is None:
             return "no_key" if self._key is None else "unsigned"
-        if self._key is None:
-            return None if self.allow_unsigned else "no_key"
+        if self._key is None:  # a signature this Windrow can't check is refused, opt-out or not
+            return "no_key"
         if not isinstance(sig, dict) or sig.get("v") != VERSION:
             return "unsigned"
         kid, ctr, ts, got = sig.get("kid"), sig.get("ctr"), sig.get("ts"), sig.get("mac")

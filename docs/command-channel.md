@@ -66,7 +66,9 @@ command topic anyway.
   both signature verification **and** the `bad_state` quarantine: an
   unsigned command runs even while a corrupt counter file is set aside or
   the counter file can't be used. Anyone who can publish on the topic can
-  then write points. Signed commands are still checked in full. With it on,
+  then write points. Signed commands are still checked in full: a signed
+  command this Windrow can't verify is refused (`no_key` when it has no
+  usable key). With it on,
   Windrow logs a `WARNING: --allow-unsigned-commands is ON ...` line at
   start, and its status heartbeat carries `"allowUnsigned": true`. Without
   it, the heartbeat carries `"allowUnsigned": false`.
